@@ -1340,6 +1340,7 @@ class AccountWebActivity : AppCompatActivity() {
                 spec.timezoneInitScript?.takeIf { it.isNotBlank() }?.let { tzScript ->
                     view.evaluateJavascript(tzScript, null)
                 }
+                runCatching { view.evaluateJavascript(AppBannerGuardScript.SCRIPT, null) }
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -1398,6 +1399,7 @@ class AccountWebActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView, url: String?) {
                 if (!ownsMainView(view, spec)) return
+                runCatching { view.evaluateJavascript(AppBannerGuardScript.SCRIPT, null) }
                 val runnable = identityProbeRunnable
                 if (runnable != null && mainInputEnabled &&
                     lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
@@ -1569,6 +1571,7 @@ class AccountWebActivity : AppCompatActivity() {
                 spec.timezoneInitScript?.takeIf { it.isNotBlank() }?.let { tzScript ->
                     view.evaluateJavascript(tzScript, null)
                 }
+                runCatching { view.evaluateJavascript(AppBannerGuardScript.SCRIPT, null) }
             }
 
             override fun onPageCommitVisible(view: WebView, url: String) {

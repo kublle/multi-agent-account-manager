@@ -214,6 +214,7 @@ object GroupWebViewPool {
                         entryRef[0]?.pageReady = true
                         val enabled = entryRef[0]?.autoApprove ?: false
                         runCatching {
+                            view.evaluateJavascript(AppBannerGuardScript.SCRIPT, null)
                             view.evaluateJavascript(AutoApproveScript.script(enabled), null)
                         }
                     }
