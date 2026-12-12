@@ -247,7 +247,7 @@ body,
   display: flex;
   background: var(--rail-bg);
   border-bottom: 1px solid var(--border);
-  padding: 8px 10px;
+  padding: 8px 6px 8px 10px;
   gap: 6px;
   overflow-x: auto;
   scrollbar-width: none;
@@ -4389,4 +4389,8 @@ body,
   background: var(--primary);
   color: #ffffff;
   border-color: var(--primary);
+}
+/* 爹地要求：右上角 API / 群聊靠右对齐，贴右边 */
+#mobile-api-btn {
+  margin-left: auto;
 }
