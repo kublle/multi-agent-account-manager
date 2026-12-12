@@ -146,6 +146,17 @@ object AccountSessionCoordinator {
         }
     }
 
+    fun isAuthHost(uri: Uri?): Boolean {
+        if (uri == null || !uri.scheme.equals("https", ignoreCase = true)) return false
+        val host = uri.host?.lowercase() ?: return false
+        val authSuffixes = listOf(
+            "accounts.google.com", "appleid.apple.com", "login.microsoftonline.com",
+            "login.live.com", "github.com", "auth.openai.com", "accounts.x.ai",
+            "x.com", "twitter.com", "facebook.com", "www.facebook.com",
+        )
+        return authSuffixes.any { host == it || host.endsWith(".$it") }
+    }
+
     fun isGoogleOAuthHost(uri: Uri?): Boolean {
         if (uri == null) return false
         val host = uri.host?.lowercase() ?: return false

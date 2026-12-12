@@ -1382,7 +1382,8 @@ class AccountWebActivity : AppCompatActivity() {
                 }
                 val uri = Uri.parse(url)
                 if (boundName != spec.uuid ||
-                    !AccountSessionCoordinator.hostMatchesAllowed(uri, spec.allowedHosts)
+                    !(AccountSessionCoordinator.hostMatchesAllowed(uri, spec.allowedHosts) ||
+                        AccountSessionCoordinator.isAuthHost(uri))
                 ) {
                     AccountSessionCoordinator.emitSessionFailed(
                         spec.switchSeq,
@@ -1588,7 +1589,8 @@ class AccountWebActivity : AppCompatActivity() {
                 }
                 val uri = Uri.parse(url)
                 if (boundName != spec.uuid ||
-                    !AccountSessionCoordinator.hostMatchesAllowed(uri, spec.allowedHosts)
+                    !(AccountSessionCoordinator.hostMatchesAllowed(uri, spec.allowedHosts) ||
+                        AccountSessionCoordinator.isAuthHost(uri))
                 ) {
                     destroyPopupWebView()
                     return
@@ -1851,7 +1853,7 @@ class AccountWebActivity : AppCompatActivity() {
                 domStorageEnabled = true
                 databaseEnabled = true
                 setSupportMultipleWindows(supportMultipleWindows)
-                javaScriptCanOpenWindowsAutomatically = false
+                javaScriptCanOpenWindowsAutomatically = supportMultipleWindows
                 allowFileAccess = false
                 allowContentAccess = false
                 mediaPlaybackRequiresUserGesture = false
@@ -1933,15 +1935,6 @@ class AccountWebActivity : AppCompatActivity() {
             if (!allowed && isPopup) destroyPopupWebView()
             return !allowed
         }
-        if (AccountSessionCoordinator.isGoogleOAuthHost(uri) && !spec.allowedHosts.any { it == "*" }) {
-            if (isPopup) destroyPopupWebView()
-            AccountSessionCoordinator.emitExternalAuthUnavailable(
-                spec.switchSeq,
-                spec.viewInstanceId,
-                "Google OAuth 按政策需使用系统浏览器，请使用邮箱/手机号登录，或在账号设置中通过「导入 Cookie」载入登录态",
-            )
-            return true
-        }
         if (shouldInterceptUrlAsDownload(uri, isRedirect)) {
             handleDownloadRequest(
                 view = view,
@@ -1954,7 +1947,8 @@ class AccountWebActivity : AppCompatActivity() {
             )
             return true
         }
-        val allowed = AccountSessionCoordinator.hostMatchesAllowed(uri, spec.allowedHosts)
+        val allowed = AccountSessionCoordinator.hostMatchesAllowed(uri, spec.allowedHosts) ||
+            (isPopup && AccountSessionCoordinator.isAuthHost(uri))
         if (!allowed && isPopup) {
             destroyPopupWebView()
         }
