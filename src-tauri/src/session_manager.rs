@@ -52,6 +52,9 @@ const AUTO_ROUTE_COOLDOWN_MS: u64 = 120_000;
 const LEFT_PANE_WIDTH: f64 = 380.0;
 #[cfg(desktop)]
 const MAX_WARM_DESKTOP_VIEWS: usize = 10;
+#[cfg(mobile)]
+const GROUP_MAX_CONCURRENT_WORKERS: usize = 2;
+#[cfg(desktop)]
 const GROUP_MAX_CONCURRENT_WORKERS: usize = 6;
 #[cfg(desktop)]
 const GROUP_IDLE_RECLAIM_MS: u64 = 10 * 60 * 1000;
@@ -12272,6 +12275,25 @@ impl SessionManager {
       if !changed && !persist {
         return true;
       }
+      // 流式更新节流：全量快照+全量重渲染每秒多次会压垮主线程。
+      // 内容照常更新，只合并 1.5 秒内的重复快照发送。
+      if status == GroupReplyStatus::Streaming && !persist {
+        use std::sync::OnceLock;
+        static LAST_STREAM_EMIT: OnceLock<std::sync::Mutex<std::collections::HashMap<String, u64>>> =
+          OnceLock::new();
+        let map = LAST_STREAM_EMIT.get_or_init(|| std::sync::Mutex::new(Default::default()));
+        if let Ok(mut guard) = map.lock() {
+          let now = now_ms();
+          let last = guard.get(msg_id).copied().unwrap_or(0);
+          if now.saturating_sub(last) < 1500 {
+            return true;
+          }
+          guard.insert(msg_id.to_string(), now);
+          if guard.len() > 64 {
+            guard.retain(|_, v| now.saturating_sub(*v) < 60_000);
+          }
+        }
+      }
       if persist {
         let _ = save_store_atomic(&locked.store_path, &locked.store);
       }
@@ -13488,8 +13510,10 @@ impl SessionManager {
     let poll_js = build_group_poll_js(&adapter, msg_id);
     let mut last_text = String::new();
     let mut last_transient = false;
-    for _ in 0..240 {
-      tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+    // 轮询放慢到 2 秒、总上限约 4 分钟：900ms 重型 DOM 脚本双成员并行
+    // 会把主线程/内存压满导致卡死（真机已复现），稳定优先。
+    for _ in 0..120 {
+      tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
       let Ok(resp) = eval(poll_js.clone(), 15_000).await else {
         continue;
       };
