@@ -3,7 +3,7 @@
 set -e
 cd "$(dirname "$0")/.."
 if [ -f icon-src/botqun-icon-1024.png.b64 ]; then
-  base64 -d icon-src/botqun-icon-1024.png.b64 > /tmp/botqun-icon.png
+  base64 -d < icon-src/botqun-icon-1024.png.b64 > /tmp/botqun-icon.png
   mkdir -p public/logos
   cp /tmp/botqun-icon.png public/logos/app-logo.png
   if [ -x node_modules/.bin/tauri ]; then

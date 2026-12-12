@@ -7,7 +7,6 @@ use crate::providers::{
 };
 #[cfg(desktop)]
 use crate::providers::is_verified_callback_origin;
-#[cfg(desktop)]
 use crate::site_adapters::SiteAdapterConfig;
 use crate::site_adapters::{self, SiteAdaptersSnapshot};
 use crate::storage::GroupChatMessage;
