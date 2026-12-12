@@ -33,7 +33,7 @@ use tokio::sync::Mutex;
 use url::Url;
 use uuid::Uuid;
 
-pub const APP_TITLE: &str = "叠号";
+pub const APP_TITLE: &str = "BOT群";
 const MAX_GROUP_MEMBERS: usize = 30;
 const REVIEW_INLINE_CHAR_LIMIT: usize = 1200;
 const REVIEW_FALLBACK_CHAR_LIMIT: usize = 4500;
@@ -51,7 +51,6 @@ const GROUP_IDLE_RECLAIM_MS: u64 = 10 * 60 * 1000;
 #[cfg(desktop)]
 const MAX_CONCURRENT_PREWARMS: usize = 2;
 
-#[cfg(desktop)]
 const BACKGROUND_RAF_INIT_JS: &str = r#"(() => {
   try {
     if (window.__maamRafInstalled) return;
@@ -12695,7 +12694,58 @@ impl SessionManager {
         }
       }
 
-      if sys_sections.is_empty() {
+      // 并行模式也要带上最近群聊纪要（其他成员上一轮回复），
+      // 否则成员永远看不到彼此，无法相互沟通/接话。
+      let cutoff = group
+        .messages
+        .iter()
+        .position(|m| m.id == msg_id)
+        .unwrap_or(group.messages.len());
+      let history_lines = group.messages[..cutoff]
+        .iter()
+        .rev()
+        .filter(|m| {
+          m.id != user_msg_id
+            && m.status == GroupReplyStatus::Done
+            && !m.content.trim().is_empty()
+            && m.sender.as_ref() != Some(member_key)
+        })
+        .filter_map(|m| {
+          if m.role == "user" {
+            let q = Self::strip_routing_mentions(&m.content, &member_pairs);
+            let snip: String = q.trim().chars().take(200).collect();
+            if snip.is_empty() {
+              None
+            } else {
+              Some(format!("- 提问: {snip}"))
+            }
+          } else {
+            let snip = Self::sanitize_history_assistant_text(&m.content)?;
+            let speaker = m
+              .sender
+              .as_ref()
+              .and_then(|sk| Self::resolve_member_alias_locked(&locked, sk))
+              .unwrap_or_else(|| m.sender_name.clone());
+            let label = if is_hark || speaker.contains('@') {
+              "已知参考".to_string()
+            } else {
+              format!("参考（{speaker}）")
+            };
+            Some(format!("- {label}: {snip}"))
+          }
+        })
+        .take(6)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<Vec<_>>();
+      let history_section = if history_lines.is_empty() {
+        String::new()
+      } else {
+        format!("[上文纪要]\n{}\n\n", history_lines.join("\n"))
+      };
+
+      if sys_sections.is_empty() && history_section.is_empty() {
         return Some((
           String::new(),
           clean_question.clone(),
@@ -12705,8 +12755,12 @@ impl SessionManager {
       }
 
       let system_section = sys_sections.join("\n\n");
-      let user_section = format!("问题：\n{clean_question}");
-      let full_prompt = format!("{system_section}\n\n{user_section}");
+      let user_section = format!("{history_section}问题：\n{clean_question}");
+      let full_prompt = if system_section.is_empty() {
+        user_section.clone()
+      } else {
+        format!("{system_section}\n\n{user_section}")
+      };
       return Some((system_section, user_section, full_prompt, fingerprint));
     }
 
@@ -13062,13 +13116,20 @@ impl SessionManager {
       let entry_url = spec.info.entry_url.clone();
       let allowed_hosts = spec.allowed_hosts.clone();
       async move {
+        // 安卓后台 WebView 没有桌面端的 initialization_script：
+        // 每次注入前先装网络捕获（__maamNet，回复抓取依赖）与 RAF 防节流，
+        // 否则隐藏页面可能不生成/抓不到回复。两脚本均有幂等守卫。
+        let wrapped = format!(
+          "{BACKGROUND_RAF_INIT_JS};\n{net};\n{script}",
+          net = crate::site_adapters::NET_HOOK_INIT_JS
+        );
         crate::platform::mobile::group_webview_eval(
           &app,
           &provider_id,
           &uuid,
           &entry_url,
           allowed_hosts,
-          &script,
+          &wrapped,
           timeout_ms,
         )
         .await
@@ -13237,6 +13298,35 @@ impl SessionManager {
           return None;
         }
         "error" | "stalled_retry" => {
+          // 页面刷新/跳转会丢失轮询任务上下文，但回复可能已在页面里：
+          // 先尝试从页面同步最新回复，抓到就算完成，避免误报失败。
+          if err_opt
+            .as_deref()
+            .is_some_and(|e| e.contains("任务上下文已丢失"))
+          {
+            let sync_js = build_group_sync_latest_js(&adapter, raw_user_content);
+            if let Ok(resp) = eval(sync_js, 15_000).await {
+              if let Some(sync_res) = parse(&resp.result) {
+                let sync_text = Self::clean_extracted_reply_text(
+                  sync_res.get("text").and_then(|v| v.as_str()).unwrap_or(""),
+                );
+                if !sync_text.trim().is_empty() {
+                  self
+                    .update_group_message_state(
+                      app,
+                      group_id,
+                      msg_id,
+                      GroupReplyStatus::Done,
+                      Some(sync_text.clone()),
+                      Some(None),
+                      true,
+                    )
+                    .await;
+                  return Some(sync_text);
+                }
+              }
+            }
+          }
           self
             .update_group_message_state(
               app,

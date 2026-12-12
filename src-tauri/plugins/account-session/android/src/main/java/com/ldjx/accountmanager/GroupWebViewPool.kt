@@ -169,6 +169,10 @@ object GroupWebViewPool {
                     allowContentAccess = false
                     mediaPlaybackRequiresUserGesture = false
                     mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                    // 与前台账号页一致：去掉 wv 标记，避免站点识别为内嵌 WebView 而降级/拦截
+                    userAgentString = userAgentString
+                        .replace("; wv)", ")")
+                        .replace(Regex("Version/\\d+(?:\\.\\d+)*\\s+"), "")
                 }
                 wv.visibility = View.INVISIBLE
                 wv.isFocusable = false
