@@ -8715,6 +8715,7 @@ impl SessionManager {
       switch_seq: expected_seq,
       view_instance_id,
       is_cold_start,
+      auto_approve: self.auto_approve.load(Ordering::SeqCst),
     };
 
     if let Err(err) = crate::platform::mobile::open_account_session(app, payload).await {
@@ -13204,6 +13205,7 @@ impl SessionManager {
       let uuid = member_key.uuid.clone();
       let entry_url = spec.info.entry_url.clone();
       let allowed_hosts = spec.allowed_hosts.clone();
+      let auto_approve = self.auto_approve.load(Ordering::SeqCst);
       async move {
         // 安卓后台 WebView 没有桌面端的 initialization_script：
         // 每次注入前先装网络捕获（__maamNet，回复抓取依赖）与 RAF 防节流，
@@ -13220,6 +13222,7 @@ impl SessionManager {
           allowed_hosts,
           &wrapped,
           timeout_ms,
+          auto_approve,
         )
         .await
       }

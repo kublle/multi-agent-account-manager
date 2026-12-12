@@ -181,13 +181,16 @@ pub fn build_cli_args_and_stdin(args: &[String], prompt: &str) -> (Vec<String>, 
 fn mobile_bundled_roots_tls_config() -> rustls::ClientConfig {
   let mut roots = rustls::RootCertStore::empty();
   roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-  rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+  let mut tls = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
     rustls::crypto::ring::default_provider(),
   ))
   .with_safe_default_protocol_versions()
   .expect("ring provider supports the default TLS protocol versions")
   .with_root_certificates(roots)
-  .with_no_client_auth()
+  .with_no_client_auth();
+  // 与上游 v0.3.1 安卓 reqwest TLS 配置一致：显式 ALPN，避免预配置 TLS 时协商不到 http2
+  tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+  tls
 }
 
 pub async fn execute_openai_api_turn<F>(

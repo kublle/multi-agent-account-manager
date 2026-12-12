@@ -323,6 +323,24 @@ let modalOverlayScrollTop = 0;
 let groupMemberPickerScrollTop = 0;
 let modalCardScrollTop = 0;
 
+(window as unknown as { __maamHandleAndroidBack?: () => boolean }).__maamHandleAndroidBack = () => {
+  if (modal.kind !== "none") {
+    void setModal({ kind: "none" });
+    return true;
+  }
+  if (viewMode === "groups" && mobileGroupPane === "chat") {
+    mobileGroupPane = "list";
+    render();
+    return true;
+  }
+  if (viewMode === "groups") {
+    viewMode = "provider";
+    render();
+    return true;
+  }
+  return false;
+};
+
 function modalOverlayClass(): string {
   return shouldAnimateModal ? "inline-modal animate-in" : "inline-modal";
 }

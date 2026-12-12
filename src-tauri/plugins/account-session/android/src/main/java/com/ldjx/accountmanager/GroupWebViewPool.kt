@@ -35,6 +35,7 @@ object GroupWebViewPool {
         @Volatile var lastUsedMs: Long = SystemClock.elapsedRealtime()
         @Volatile var pageReady: Boolean = false
         @Volatile var allowedHosts: List<String> = emptyList()
+        @Volatile var autoApprove: Boolean = false
         val lock = Semaphore(1)
     }
 
@@ -91,9 +92,11 @@ object GroupWebViewPool {
         allowedHosts: List<String>,
         script: String,
         timeoutMs: Long,
+        autoApprove: Boolean = false,
         callback: (String?, String?, String?) -> Unit,
     ) {
         ioExecutor.execute {
+          try {
             val k = key(providerId, uuid)
             val entry = pool.computeIfAbsent(k) { createEntry(activity, uuid) }
             if (entry == null) {
@@ -106,6 +109,7 @@ object GroupWebViewPool {
             }
             try {
                 entry.allowedHosts = allowedHosts
+                entry.autoApprove = autoApprove
                 entry.lastUsedMs = SystemClock.elapsedRealtime()
                 trimLocked(k)
                 val readyError = ensurePageReady(activity, entry, entryUrl, allowedHosts, timeoutMs)
@@ -113,7 +117,8 @@ object GroupWebViewPool {
                     callback(null, currentUrl(entry), readyError)
                     return@execute
                 }
-                val result = evalOnMain(entry, script, timeoutMs)
+                val wrapped = AutoApproveScript.script(autoApprove) + "\n" + script
+                val result = evalOnMain(entry, wrapped, timeoutMs)
                 entry.lastUsedMs = SystemClock.elapsedRealtime()
                 if (result == null) {
                     callback(null, currentUrl(entry), "页面脚本执行超时")
@@ -125,6 +130,10 @@ object GroupWebViewPool {
             } finally {
                 entry.lock.release()
             }
+          } catch (t: Throwable) {
+            // 池创建/锁等待等异常也不能让回调悬空或冒泡崩溃
+            callback(null, null, "后台 WebView 执行失败: ${t.message ?: t.javaClass.simpleName}")
+          }
         }
     }
 
@@ -194,6 +203,10 @@ object GroupWebViewPool {
 
                     override fun onPageFinished(view: WebView, url: String?) {
                         entryRef[0]?.pageReady = true
+                        val enabled = entryRef[0]?.autoApprove ?: false
+                        runCatching {
+                            view.evaluateJavascript(AutoApproveScript.script(enabled), null)
+                        }
                     }
 
                     override fun onRenderProcessGone(
@@ -224,6 +237,9 @@ object GroupWebViewPool {
 
     private fun attach(activity: Activity, wv: WebView) {
         runCatching {
+            if (activity.isFinishing || activity.isDestroyed) return
+            // Activity 重建后旧 baseContext 已销毁，复用池页面前先重绑当前 Activity
+            (wv.context as? MutableContextWrapper)?.baseContext = activity
             if (wv.parent != null) return
             val decor = activity.window?.decorView as? ViewGroup ?: return
             val container = FrameLayout(activity)
@@ -252,7 +268,7 @@ object GroupWebViewPool {
         if (onAllowedPage && entry.pageReady) return null
         if (!onAllowedPage) {
             entry.pageReady = false
-            mainHandler.post { entry.view.loadUrl(entryUrl) }
+            mainHandler.post { runCatching { entry.view.loadUrl(entryUrl) } }
         }
         val deadline = SystemClock.elapsedRealtime() + timeoutMs.coerceAtLeast(15_000L)
         while (SystemClock.elapsedRealtime() < deadline) {
@@ -270,8 +286,12 @@ object GroupWebViewPool {
         val latch = java.util.concurrent.CountDownLatch(1)
         var result: String? = null
         mainHandler.post {
-            entry.view.evaluateJavascript(script) { value ->
-                result = decodeJsString(value)
+            try {
+                entry.view.evaluateJavascript(script) { value ->
+                    result = decodeJsString(value)
+                    latch.countDown()
+                }
+            } catch (t: Throwable) {
                 latch.countDown()
             }
         }

@@ -30,6 +30,7 @@ pub struct OpenMobileAccountPayload {
   pub switch_seq: u64,
   pub view_instance_id: u64,
   pub is_cold_start: bool,
+  pub auto_approve: bool,
 }
 
 #[cfg(mobile)]
@@ -419,6 +420,7 @@ pub async fn group_webview_eval(
   allowed_hosts: Vec<String>,
   script: &str,
   timeout_ms: u64,
+  auto_approve: bool,
 ) -> Result<GroupWebviewEvalResponse, String> {
   let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
   bridge
@@ -432,6 +434,7 @@ pub async fn group_webview_eval(
         "allowedHosts": allowed_hosts,
         "script": script,
         "timeoutMs": timeout_ms,
+        "autoApprove": auto_approve,
       }),
     )
     .await
