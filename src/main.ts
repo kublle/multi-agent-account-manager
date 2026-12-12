@@ -72,8 +72,8 @@ const PLATFORM_PRESETS: Array<{ id: string; label: string; entryUrl: string }> =
   { id: "__custom__", label: "自定义网址", entryUrl: "" },
 ];
 
-// 只有 Muse/Hark 有额度接口；其余平台（DeepSeek/ChatGPT/Grok/豆包等）无额度数据，
-// 卡片不能一直显示“正在同步额度明细…”，已登录就显示已登录。
+// Muse/Hark 有额度接口、小豆走原生额度同步（quotaText 直接透传显示）；
+// 其余平台识别不了额度，卡片显示“额度未识别”，不能一直转圈，也不能写成无额度。
 const QUOTA_PROVIDER_IDS = new Set(["muse", "hark"]);
 const quotaSyncSince = new Map<string, number>();
 const QUOTA_SYNC_TIMEOUT_MS = 30000;
@@ -84,10 +84,17 @@ function topProviderOptions(snapshot: ManagerSnapshot): Array<{ id: string; labe
   const byId = new Map(snapshot.providers.map((p) => [p.id as string, p]));
   const options = PLATFORM_PRESETS.map((preset) => {
     const existing = byId.get(preset.id);
+    // DSH/DeepSeek Harness 后端有预设占位但没入口网址，爹地没填自部署网址前
+    // 不能算已添加，点选仍要打开添加弹窗填网址（已有账号的除外）。
+    const added = Boolean(
+      existing &&
+        (existing.entryUrl ||
+          snapshot.accounts.some((a) => a.providerId === preset.id))
+    );
     return {
       id: preset.id,
-      label: existing ? existing.name : `${preset.label}（未添加）`,
-      added: Boolean(existing),
+      label: added && existing ? existing.name : `${preset.label}（未添加）`,
+      added,
     };
   });
   for (const p of snapshot.providers) {
@@ -1397,7 +1404,8 @@ function formatGroupPickerHint(
       : "暂无可用成员，请先登录网页账号或添加 API / CLI 成员。";
   }
   if (ineligibleCount > 0) {
-    return `已自动过滤 ${ineligibleCount} 个未登录或登录失效网页账号（已选 ${selectedCount}/30）。`;
+    // 成员绝不因无额度/额度未识别/登录态异常被清出群聊，这里过滤的只是平台配置不可用的账号。
+    return `有 ${ineligibleCount} 个账号平台配置不可用，暂不能加入（已选 ${selectedCount}/30）。`;
   }
   return isMobile
     ? `移动端群聊网页账号与 API 成员均可自动回复，CLI 成员将被跳过（已选 ${selectedCount}/30）。`
@@ -1939,9 +1947,9 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
         const accs = state.accounts.filter((a) => {
           if (a.providerId !== p.id) return false;
           if (isAccountGroupEligible(state, a)) return true;
+          // 已在群里的成员编辑时必须一直可见，登录态/额度异常也不能藏起来像退群。
           return Boolean(
             editing &&
-              a.authState !== "logged_out" &&
               gModal.selectedMembers.some((m) => m.providerId === a.providerId && m.uuid === a.uuid)
           );
         });
@@ -2500,21 +2508,26 @@ function renderMiddleContent(state: ManagerSnapshot, provider: ProviderInfo): st
           const hasQuotaApi = QUOTA_PROVIDER_IDS.has(acc.providerId);
           const staleSyncText =
             acc.quotaText === "正在同步额度…" || acc.quotaText === "正在同步额度明细…";
+          // 旧版存的“无额度数据”是误导文案（有额度只是识别不出来），显示时归一。
+          const displayQuotaText =
+            acc.quotaText === "已登录（无额度数据）"
+              ? "已登录（额度未识别）"
+              : acc.quotaText;
           let quotaLabel: string;
           if (!hasQuotaApi) {
             // 无额度接口的平台：同步到此结束，不再转圈
             quotaSyncSince.delete(acc.uuid);
             quotaLabel =
-              acc.quotaText && !staleSyncText
-                ? acc.quotaText
+              displayQuotaText && !staleSyncText
+                ? displayQuotaText
                 : acc.authState === "authenticated"
                   ? "已登录（额度未识别）"
                   : acc.autoAlias
                     ? "登录后可聊天"
                     : "已添加（额度未识别）";
-          } else if (acc.quotaText && !staleSyncText) {
+          } else if (displayQuotaText && !staleSyncText) {
             quotaSyncSince.delete(acc.uuid);
-            quotaLabel = acc.quotaText;
+            quotaLabel = displayQuotaText;
           } else {
             // 有额度接口但迟迟同步不到：30 秒超时兜底，不无限转圈
             const since = quotaSyncSince.get(acc.uuid) ?? Date.now();
@@ -3686,7 +3699,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       }
       const nextId = value as ProviderId;
       if (!nextId) return;
-      const isAdded = state.providers.some((p) => p.id === nextId);
+      // 预设占位（DSH/DeepSeek Harness 没填网址）不算已添加，点选打开添加弹窗。
+      const isAdded = state.providers.some(
+        (p) =>
+          p.id === nextId &&
+          (p.entryUrl || state.accounts.some((a) => a.providerId === nextId))
+      );
       if (!isAdded) {
         // 未添加的平台（星辰/DSH/WorkBuddy/DeepSeek Harness/自定义网址等）：打开添加弹窗并预选该平台
         const preset = PLATFORM_PRESETS.find((preset) => preset.id === value);
@@ -4871,7 +4889,18 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
 
   const openAddModal = async () => {
-    await setModal({ kind: "add", providerId: provider.id, draft: "", proxyDraft: "", timezoneDraft: "", cookieDraft: "" });
+    const preset = PLATFORM_PRESETS.find((p) => p.id === provider.id);
+    await setModal({
+      kind: "add",
+      providerId: provider.id,
+      platformChoice: provider.id,
+      customNameDraft: preset && !preset.entryUrl ? preset.label : "",
+      customUrlDraft: "",
+      draft: "",
+      proxyDraft: "",
+      timezoneDraft: "",
+      cookieDraft: "",
+    });
   };
   document.querySelector("#add-account-btn")?.addEventListener("click", openAddModal);
   document.querySelector("#stage-add-btn")?.addEventListener("click", openAddModal);

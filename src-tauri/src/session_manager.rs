@@ -1653,7 +1653,7 @@ const IDENTITY_PROBE_JS: &str = r#"(() => {
       if (window.__maamQuota && window.__maamQuota.text && window.__maamQuota.text !== '剩余额度 100%') {
         return { text: window.__maamQuota.text, pct: window.__maamQuota.pct, detail: null };
       }
-      return { text: isPrimary ? '正在同步额度…' : '已登录（无额度数据）', pct: null, detail: null };
+      return { text: isPrimary ? '正在同步额度…' : '已登录（额度未识别）', pct: null, detail: null };
     };
 
     const avatar = extractAvatar();
@@ -10015,9 +10015,22 @@ impl SessionManager {
     if let Some(qt) = quota_text_opt {
       let cleaned_qt = qt.trim();
       if !cleaned_qt.is_empty() && cleaned_qt.len() <= 60 {
-        let is_placeholder = cleaned_qt == "额度充足" || cleaned_qt == "正在同步额度…";
+        // 占位文案（额度未识别/同步中）绝不能覆盖已识别的真实额度，
+        // 否则小豆原生同步到的额度会被网页探针的占位文案冲掉。
+        let is_placeholder_quota = |t: &str| {
+          matches!(
+            t,
+            "额度充足"
+              | "正在同步额度…"
+              | "正在同步额度明细…"
+              | "已登录（额度未识别）"
+              | "已登录（无额度数据）"
+              | "已登录（额度同步超时）"
+          )
+        };
+        let is_placeholder = is_placeholder_quota(cleaned_qt);
         let should_overwrite = match (&target.quota_text, is_placeholder) {
-          (Some(existing), true) if existing != "额度充足" && existing != "正在同步额度…" => false,
+          (Some(existing), true) if !is_placeholder_quota(existing) => false,
           (Some(existing), _) if existing == cleaned_qt && target.quota_percent == quota_pct_opt => false,
           _ => true,
         };

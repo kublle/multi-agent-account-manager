@@ -634,7 +634,14 @@ class AccountWebActivity : AppCompatActivity() {
                 const matchesDomain = (h, d) => Boolean(d) && (h === d || h.endsWith('.' + d));
                 const baseDomain = (h) => {
                   const parts = (h || '').split('.').filter(Boolean);
-                  return parts.length >= 2 ? parts.slice(-2).join('.') : h;
+                  if (parts.length < 2) return h;
+                  // com.cn / co.uk 这类二级后缀要取三段，否则星辰 agent.teleai.com.cn
+                  // 会算成 com.cn，任何 *.com.cn 都被当成主站误判登录态。
+                  const secondLevel = ['com', 'net', 'org', 'gov', 'edu', 'co', 'ac'];
+                  if (parts.length >= 3 && parts[parts.length - 1].length === 2 && secondLevel.includes(parts[parts.length - 2])) {
+                    return parts.slice(-3).join('.');
+                  }
+                  return parts.slice(-2).join('.');
                 };
                 const customBase = isCustom ? baseDomain(customHost) : '';
                 const isPrimary = isCustom
@@ -651,7 +658,13 @@ class AccountWebActivity : AppCompatActivity() {
                     matchesDomain(host, 'accounts.x.ai') ||
                     matchesDomain(host, 'login.microsoftonline.com') ||
                     matchesDomain(host, 'login.live.com') ||
-                    matchesDomain(host, 'accounts.google.com')
+                    matchesDomain(host, 'accounts.google.com') ||
+                    matchesDomain(host, 'github.com') ||
+                    matchesDomain(host, 'x.com') ||
+                    matchesDomain(host, 'qq.com') ||
+                    matchesDomain(host, 'weixin.qq.com') ||
+                    matchesDomain(host, '189.cn') ||
+                    matchesDomain(host, 'douyin.com')
                   ));
                 const makeLoggedOut = () => {
                   window.__maamQuota = null;
@@ -666,7 +679,7 @@ class AccountWebActivity : AppCompatActivity() {
                 if (document.readyState === 'loading') {
                   return makeLoading();
                 }
-                const loginInputs = document.querySelectorAll('input[type="email"], input[type="password"], input[autocomplete="one-time-code"], input[placeholder*="邮箱"], input[placeholder*="手机"], input[placeholder*="email" i], input[placeholder*="phone" i]');
+                const loginInputs = document.querySelectorAll('input[type="email"], input[type="password"], input[type="tel"], input[autocomplete="one-time-code"], input[placeholder*="邮箱"], input[placeholder*="手机"], input[placeholder*="验证码"], input[placeholder*="email" i], input[placeholder*="phone" i]');
                 const hasVisibleLoginInput = () => {
                   for (const inp of loginInputs) {
                     if (inp.disabled || inp.readOnly) continue;
@@ -675,13 +688,20 @@ class AccountWebActivity : AppCompatActivity() {
                   }
                   return false;
                 };
-                const hasChatComposer = Array.from(document.querySelectorAll('textarea, [contenteditable="true"]')).some((el) => {
+                const hasChatComposer = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]')).some((el) => {
                   if (el.disabled || el.readOnly) return false;
                   const r = el.getBoundingClientRect();
                   return r.width > 60 && r.height > 16;
                 });
-                if (isExternalLoginHost) {
-                  if (/^\/(login|signin|signup|auth)\b/.test(path) || hasVisibleLoginInput()) {
+                const bodyText = (document.body && document.body.innerText) || '';
+                const hasLoginCtaText = /登录或创建账户|Log in or sign up|Sign in to|登录以继续|通过 Google 继续|Continue with Google|通过 Apple 继续|Continue with Apple|使用邮箱继续|Continue with email|手机号登录|验证码登录/i.test(bodyText);
+                const isLoginPath = /^\/(login|log-in|signin|sign-in|sign_in|signup|sign-up|auth)\b/.test(path);
+                if (isExternalLoginHost && !(isCustom && matchesDomain(host, customHost))) {
+                  // 非 Muse/Hark 平台跳到 Google/GitHub/QQ 等第三方登录页，
+                  // 说明爹地正在登录，不是账号已退出；只报 loading 保持原状态，
+                  // 绝不据此判未登录（成员更不能因此被清出群聊）。
+                  if (isCustom) return makeLoading();
+                  if (isLoginPath || hasVisibleLoginInput()) {
                     return makeLoggedOut();
                   }
                   return makeLoading();
@@ -689,16 +709,22 @@ class AccountWebActivity : AppCompatActivity() {
                 if (!isPrimary) {
                   return makeLoading();
                 }
-                if (/^\/(login|signin|signup|auth)\b/.test(path)) {
-                  return makeLoggedOut();
+                if (isLoginPath) {
+                  // 登录路径单独出现不算证据：已登录也可能短暂经过 /auth 回调。
+                  // 非 Muse/Hark 平台要强证据（登录路径 + 可见登录输入框/登录文案
+                  // + 没有聊天输入框）才判未登录，否则保持原状态。
+                  if (!isCustom) return makeLoggedOut();
+                  if (!hasChatComposer && (hasVisibleLoginInput() || hasLoginCtaText)) {
+                    return makeLoggedOut();
+                  }
+                  return makeLoading();
                 }
                 if (!hasChatComposer && !/^\/(settings|profile|account)\b/.test(path) && hasVisibleLoginInput()) {
                   // 非 Muse/Hark 平台（豆包/小豆等）页面常带手机号输入框，
                   // 不能据此判未登录把成员清出群聊；只报 loading 保持原状态。
                   return isCustom ? makeLoading() : makeLoggedOut();
                 }
-                const bodyText = (document.body && document.body.innerText) || '';
-                if (!hasChatComposer && /登录或创建账户|Log in or sign up|Sign in to|登录以继续|通过 Google 继续|Continue with Google|通过 Apple 继续|Continue with Apple/i.test(bodyText)) {
+                if (!hasChatComposer && hasLoginCtaText) {
                   return isCustom ? makeLoading() : makeLoggedOut();
                 }
                 if (document.readyState !== 'complete') {
@@ -827,7 +853,9 @@ class AccountWebActivity : AppCompatActivity() {
                 if ((host === 'app.hark.com' || host.endsWith('.hark.com')) && typeof window.__maamRefreshHarkQuota === 'function') {
                   window.__maamRefreshHarkQuota(false);
                 }
-                let qText = isCustom ? '已登录（无额度数据）' : '正在同步额度…';
+                // Muse/Hark 有额度接口、小豆走原生额度同步；其余平台识别不了额度，
+                // 统一显示“额度未识别”，不能写成无额度（爹地有额度只是识别不出来）。
+                let qText = isCustom ? '已登录（额度未识别）' : '正在同步额度…';
                 let qPct = -1;
                 let qDetailStr = '';
                 let dObj = isCustom ? null : (window.__maamQuotaDetail || null);

@@ -294,7 +294,13 @@ impl CustomProviderRecord {
       allowed.push(host.clone());
     }
     // 常见登录域名放行，避免 OAuth 跳转被拦
-    for extra in ["accounts.google.com", "appleid.apple.com", "login.microsoftonline.com"] {
+    for extra in [
+      "accounts.google.com",
+      "appleid.apple.com",
+      "login.microsoftonline.com",
+      "login.live.com",
+      "github.com",
+    ] {
       if !allowed.iter().any(|h| h == extra) {
         allowed.push(extra.to_string());
       }
@@ -324,7 +330,10 @@ impl CustomProviderRecord {
   }
 }
 
-/// 内置预设平台（下拉菜单）：网址确定的直接内置，其余走自定义保存。
+/// 内置预设平台（下拉菜单）：爹地点名的平台后端必须全部有配置，
+/// 否则添加/选平台/群聊资格校验会报“未找到对应的服务配置”，成员还会被判不可用。
+/// DSH / DeepSeek Harness 是自部署服务、没有托管登录页：预设先占位，
+/// 爹地填自己部署的网址后由自定义配置覆盖入口（custom 优先于 preset）。
 pub fn preset_provider_specs() -> Vec<ProviderSpec> {
   let mk = |id: &str, name: &str, entry: &str, hosts: &[&str]| ProviderSpec {
     info: ProviderInfo {
@@ -332,26 +341,36 @@ pub fn preset_provider_specs() -> Vec<ProviderSpec> {
       name: name.to_string(),
       short_name: name.to_string(),
       enabled: true,
-      status_text: "已启用".to_string(),
+      status_text: if entry.is_empty() {
+        "需填写自部署网址".to_string()
+      } else {
+        "已启用".to_string()
+      },
       entry_url: entry.to_string(),
       homepage_url: entry.to_string(),
-      callback_origins: vec![entry.trim_end_matches('/').to_string()],
+      callback_origins: if entry.is_empty() {
+        Vec::new()
+      } else {
+        vec![entry.trim_end_matches('/').to_string()]
+      },
       verified_methods: vec!["email".to_string()],
     },
     allowed_hosts: hosts.iter().map(|h| h.to_string()).collect(),
   };
   vec![
-    mk("chatgpt", "ChatGPT", "https://chatgpt.com/", &["chatgpt.com", "openai.com", "auth.openai.com", "accounts.google.com", "appleid.apple.com"]),
-    mk("grok", "Grok", "https://grok.com/", &["grok.com", "x.ai", "accounts.x.ai", "x.com", "accounts.google.com", "appleid.apple.com"]),
-    mk("deepseek", "DeepSeek", "https://chat.deepseek.com/", &["chat.deepseek.com", "deepseek.com"]),
+    mk("chatgpt", "ChatGPT", "https://chatgpt.com/", &["chatgpt.com", "openai.com", "auth.openai.com", "accounts.google.com", "appleid.apple.com", "login.microsoftonline.com", "login.live.com"]),
+    mk("grok", "Grok", "https://grok.com/", &["grok.com", "x.ai", "accounts.x.ai", "x.com", "accounts.google.com", "appleid.apple.com", "github.com"]),
+    mk("deepseek", "DeepSeek", "https://chat.deepseek.com/", &["chat.deepseek.com", "deepseek.com", "accounts.google.com", "weixin.qq.com", "qq.com"]),
+    mk("deepseek-harness", "DeepSeek Harness", "", &[]),
     mk("gemini", "Gemini", "https://gemini.google.com/", &["gemini.google.com", "google.com", "accounts.google.com"]),
-    mk("claude", "Claude", "https://claude.ai/", &["claude.ai", "anthropic.com", "accounts.google.com", "appleid.apple.com"]),
-    mk("codex", "Codex", "https://chatgpt.com/codex", &["chatgpt.com", "openai.com", "auth.openai.com", "accounts.google.com", "appleid.apple.com"]),
-    mk("workbuddy", "WorkBuddy", "https://www.workbuddy.cn/app", &["workbuddy.cn", "tencent.com", "qq.com", "weixin.qq.com"]),
+    mk("claude", "Claude", "https://claude.ai/", &["claude.ai", "anthropic.com", "accounts.anthropic.com", "accounts.google.com", "appleid.apple.com"]),
+    mk("codex", "Codex", "https://chatgpt.com/codex", &["chatgpt.com", "openai.com", "auth.openai.com", "accounts.google.com", "appleid.apple.com", "login.microsoftonline.com", "login.live.com", "github.com"]),
+    mk("workbuddy", "WorkBuddy", "https://www.workbuddy.cn/app", &["workbuddy.cn", "tencent.com", "qq.com", "weixin.qq.com", "accounts.google.com", "github.com"]),
     mk("xingchen", "星辰超级智能体", "https://agent.teleai.com.cn/teleagent", &["teleai.com.cn", "189.cn", "chinatelecom.com.cn"]),
-    mk("doubao", "豆包 Doubao", "https://www.doubao.com/chat/", &["doubao.com", "bytedance.com", "zijieapi.com"]),
+    mk("doubao", "豆包 Doubao", "https://www.doubao.com/chat/", &["doubao.com", "bytedance.com", "snssdk.com", "douyin.com", "byteimg.com", "zijieapi.com", "toutiao.com"]),
     // 小豆（原生通道）：独立平台，登录页同为豆包站点取 session，群聊走原生协议直连，与豆包网页账号隔离。
     mk("xiaodou", "小豆（原生）", "https://www.doubao.com/chat/", &["doubao.com", "bytedance.com", "snssdk.com", "douyin.com", "byteimg.com", "zijieapi.com", "toutiao.com"]),
+    mk("dsh", "DSH", "", &[]),
   ]
 }
 
@@ -366,4 +385,41 @@ pub fn set_custom_providers(list: Vec<CustomProviderRecord>) {
 
 pub fn custom_providers() -> Vec<CustomProviderRecord> {
   CUSTOM_PROVIDERS.read().map(|g| g.clone()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn every_named_platform_resolves_to_a_service_config() {
+    // 爹地点名的平台逐个核查：后端缺配置会报“未找到对应的服务配置”，
+    // 群聊成员还会被判不可用。自定义网址走 custom 记录，不在此列。
+    for id in [
+      "muse",
+      "hark",
+      "chatgpt",
+      "grok",
+      "doubao",
+      "xiaodou",
+      "deepseek",
+      "deepseek-harness",
+      "gemini",
+      "claude",
+      "xingchen",
+      "codex",
+      "dsh",
+      "workbuddy",
+    ] {
+      let spec = resolve_provider(&ProviderId::from_slug(id))
+        .unwrap_or_else(|| panic!("平台 {id} 缺服务配置"));
+      assert!(spec.info.enabled, "平台 {id} 未启用");
+    }
+    // 有托管登录页的平台必须有入口网址；自部署的 DSH/Harness 允许先占位。
+    for id in ["chatgpt", "grok", "doubao", "xiaodou", "deepseek", "gemini", "claude", "xingchen", "codex", "workbuddy"] {
+      let spec = resolve_provider(&ProviderId::from_slug(id)).unwrap();
+      assert!(!spec.info.entry_url.is_empty(), "平台 {id} 缺入口网址");
+      assert!(!spec.allowed_hosts.is_empty(), "平台 {id} 缺放行域名");
+    }
+  }
 }
