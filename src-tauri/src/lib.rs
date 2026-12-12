@@ -1,5 +1,7 @@
 mod group_transport;
 mod platform;
+mod protocol_client;
+mod protocol_xiaodou;
 mod providers;
 mod session_manager;
 mod site_adapters;

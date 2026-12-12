@@ -34,6 +34,11 @@ impl ProviderId {
     self.0 == "hark"
   }
 
+  /// 小豆：豆包原生通道，与豆包网页版（doubao）是两个独立平台。
+  pub fn is_xiaodou(&self) -> bool {
+    self.0 == "xiaodou"
+  }
+
   pub fn is_api(&self) -> bool {
     self.0 == "api"
   }
@@ -343,6 +348,8 @@ pub fn preset_provider_specs() -> Vec<ProviderSpec> {
     mk("claude", "Claude", "https://claude.ai/", &["claude.ai", "anthropic.com", "accounts.google.com", "appleid.apple.com"]),
     mk("codex", "Codex", "https://chatgpt.com/codex", &["chatgpt.com", "openai.com", "auth.openai.com", "accounts.google.com", "appleid.apple.com"]),
     mk("doubao", "豆包 Doubao", "https://www.doubao.com/chat/", &["doubao.com", "bytedance.com", "zijieapi.com"]),
+    // 小豆（原生通道）：独立平台，登录页同为豆包站点取 session，群聊走原生协议直连，与豆包网页账号隔离。
+    mk("xiaodou", "小豆（原生）", "https://www.doubao.com/chat/", &["doubao.com", "bytedance.com", "snssdk.com", "douyin.com", "byteimg.com", "zijieapi.com", "toutiao.com"]),
   ]
 }
 

@@ -32,6 +32,14 @@ use tokio::sync::Mutex;
 use url::Url;
 use uuid::Uuid;
 
+
+/// 小豆原生通道一轮结果：成功 / 明确失败（已写错误状态）/ 回退 WebView。
+enum XiaodouTurnOutcome {
+  Done(String),
+  Failed,
+  FallbackWebView,
+}
+
 pub const APP_TITLE: &str = "BOT群";
 const MAX_GROUP_MEMBERS: usize = 30;
 const REVIEW_INLINE_CHAR_LIMIT: usize = 1200;
@@ -12549,6 +12557,9 @@ impl SessionManager {
         ExternalAgentKind::LocalCli => ResolvedMemberTransport::LocalCli { agent: ext },
       });
     }
+    if key.provider_id.is_xiaodou() {
+      return Ok(ResolvedMemberTransport::XiaodouNative { key: key.clone() });
+    }
     Ok(ResolvedMemberTransport::WebView { key: key.clone() })
   }
 
@@ -13092,6 +13103,92 @@ impl SessionManager {
 
     match transport {
       ResolvedMemberTransport::WebView { .. } => {
+        self
+          .execute_webview_dispatch(
+            app,
+            group_id,
+            member_key,
+            msg_id,
+            user_msg_id,
+            raw_user_content,
+            stage_instruction,
+            fallback_stage_instruction,
+            attachment,
+            hop_depth,
+          )
+          .await
+      }
+
+      ResolvedMemberTransport::XiaodouNative { .. } => {
+        match self
+          .execute_xiaodou_native_turn(
+            app,
+            group_id,
+            member_key,
+            msg_id,
+            user_msg_id,
+            raw_user_content,
+            stage_instruction,
+            hop_depth,
+          )
+          .await
+        {
+          XiaodouTurnOutcome::Done(reply) => Some(reply),
+          XiaodouTurnOutcome::Failed => None,
+          XiaodouTurnOutcome::FallbackWebView => {
+            // 原生通道失效时回退小豆自己的 WebView（独立账号，不串豆包网页版），群聊链路不断。
+            self
+              .execute_webview_dispatch(
+                app,
+                group_id,
+                member_key,
+                msg_id,
+                user_msg_id,
+                raw_user_content,
+                stage_instruction,
+                fallback_stage_instruction,
+                attachment,
+                hop_depth,
+              )
+              .await
+          }
+        }
+      }
+      ResolvedMemberTransport::OpenAiApi { agent }
+      | ResolvedMemberTransport::LocalCli { agent } => {
+        self
+          .execute_external_member_turn(
+            app,
+            group_id,
+            member_key,
+            &agent,
+            msg_id,
+            user_msg_id,
+            raw_user_content,
+            stage_instruction,
+            hop_depth,
+          )
+          .await
+      }
+    }
+  }
+
+
+  /// 网页成员一轮对话分发（安卓后台 WebView 池 / 桌面 WebView），小豆原生失败时也回退到这里。
+  #[allow(clippy::too_many_arguments)]
+  async fn execute_webview_dispatch(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    group_id: &str,
+    member_key: &AccountKey,
+    msg_id: &str,
+    user_msg_id: &str,
+    raw_user_content: &str,
+    stage_instruction: Option<&str>,
+    fallback_stage_instruction: Option<&str>,
+    attachment: Option<&GroupAttachment>,
+    hop_depth: u8,
+  ) -> Option<String> {
         #[cfg(target_os = "android")]
         {
           let _ = (fallback_stage_instruction, attachment);
@@ -13193,25 +13290,7 @@ impl SessionManager {
         }
         reply
         }
-      }
-      ResolvedMemberTransport::OpenAiApi { agent }
-      | ResolvedMemberTransport::LocalCli { agent } => {
-        self
-          .execute_external_member_turn(
-            app,
-            group_id,
-            member_key,
-            &agent,
-            msg_id,
-            user_msg_id,
-            raw_user_content,
-            stage_instruction,
-            hop_depth,
-          )
-          .await
-      }
-    }
-  }
+        }
 
   /// 安卓：经后台 WebView 池执行网页 Agent 成员一轮对话。
   #[cfg(target_os = "android")]
@@ -13554,6 +13633,270 @@ impl SessionManager {
   }
 
   #[allow(clippy::too_many_arguments)]
+
+  /// 读取小豆账号的登录 Cookie 头（独立账号隔离，只读该 uuid 的 profile）。
+  async fn read_xiaodou_cookie_header(
+    &self,
+    app: &AppHandle,
+    member_key: &AccountKey,
+  ) -> Result<String, String> {
+    let Some(spec) = resolve_provider(&member_key.provider_id) else {
+      return Err("未知 Agent 平台".to_string());
+    };
+    let mut specs: Vec<platform::ImportedCookieSpec> = Vec::new();
+    #[cfg(mobile)]
+    {
+      let urls = Self::collect_provider_cookie_urls(&spec)
+        .into_iter()
+        .map(|u| u.to_string())
+        .collect::<Vec<_>>();
+      if let Ok(list) = platform::mobile::export_profile_cookies(
+        app,
+        &member_key.uuid,
+        spec.allowed_hosts.clone(),
+        urls,
+      )
+      .await
+      {
+        specs = list
+          .into_iter()
+          .map(|c| platform::ImportedCookieSpec {
+            name: c.name,
+            value: c.value,
+            domain: c.domain,
+            path: c.path,
+            secure: c.secure,
+            http_only: c.http_only,
+            same_site: c.same_site,
+            max_age_secs: c.max_age_secs,
+          })
+          .collect();
+      }
+    }
+    #[cfg(target_os = "macos")]
+    {
+      if let Ok(parsed_uuid) = Uuid::parse_str(&member_key.uuid) {
+        if let Ok(list) =
+          platform::read_macos_cookie_specs_for_hosts(app, parsed_uuid, spec.allowed_hosts.clone())
+            .await
+        {
+          specs = list;
+        }
+      }
+    }
+    #[cfg(windows)]
+    {
+      let urls = Self::collect_provider_cookie_urls(&spec);
+      let locked = self.inner.lock().await;
+      if let Ok(list) = self
+        .read_windows_cookie_specs_for_hosts(app, &locked, member_key, urls)
+        .await
+      {
+        specs = list;
+      }
+    }
+    #[cfg(not(any(mobile, target_os = "macos", windows)))]
+    {
+      let _ = app;
+    }
+    // 只保留豆包域 Cookie，拼成请求头；同名取最后一个。
+    let mut seen = std::collections::HashMap::new();
+    for c in specs {
+      let domain = c.domain.trim_start_matches('.').to_ascii_lowercase();
+      if domain == "doubao.com" || domain.ends_with(".doubao.com") {
+        if !c.name.trim().is_empty() && !c.value.trim().is_empty() {
+          seen.insert(c.name.clone(), c.value.clone());
+        }
+      }
+    }
+    if seen.is_empty() {
+      return Err("小豆账号还没有登录 Cookie，请先打开小豆账号登录一次".to_string());
+    }
+    let mut pairs: Vec<String> = seen.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+    pairs.sort();
+    Ok(pairs.join("; "))
+  }
+
+  /// 小豆原生通道一轮群聊：协议直连流式回复；登录失效明确报错，协议异常回退 WebView。
+  #[allow(clippy::too_many_arguments)]
+  async fn execute_xiaodou_native_turn(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    group_id: &str,
+    member_key: &AccountKey,
+    msg_id: &str,
+    user_msg_id: &str,
+    raw_user_content: &str,
+    stage_instruction: Option<&str>,
+    hop_depth: u8,
+  ) -> XiaodouTurnOutcome {
+    if !self
+      .update_group_message_state(
+        app,
+        group_id,
+        msg_id,
+        GroupReplyStatus::Sending,
+        None,
+        Some(None),
+        false,
+      )
+      .await
+    {
+      return XiaodouTurnOutcome::Failed;
+    }
+    let Some((_system, _user, prompt_text, _fingerprint)) = self
+      .build_turn_prompt_for_member(
+        group_id,
+        member_key,
+        0,
+        msg_id,
+        user_msg_id,
+        raw_user_content,
+        stage_instruction,
+        hop_depth,
+      )
+      .await
+    else {
+      return XiaodouTurnOutcome::Failed;
+    };
+    let cookie_header = match self.read_xiaodou_cookie_header(app, member_key).await {
+      Ok(h) => h,
+      Err(err) => {
+        self
+          .update_group_message_state(
+            app,
+            group_id,
+            msg_id,
+            GroupReplyStatus::Error,
+            None,
+            Some(Some(err)),
+            true,
+          )
+          .await;
+        return XiaodouTurnOutcome::Failed;
+      }
+    };
+    if crate::protocol_xiaodou::extract_xiaodou_session(&cookie_header).is_none() {
+      self
+        .update_group_message_state(
+          app,
+          group_id,
+          msg_id,
+          GroupReplyStatus::Error,
+          None,
+          Some(Some(
+            "小豆登录态缺失，请打开小豆账号重新登录后再发群聊".to_string(),
+          )),
+          true,
+        )
+        .await;
+      return XiaodouTurnOutcome::Failed;
+    }
+    let proxy_url = {
+      let locked = self.inner.lock().await;
+      locked
+        .store
+        .accounts
+        .iter()
+        .find(|a| a.provider_id == member_key.provider_id && a.uuid == member_key.uuid)
+        .and_then(|a| platform::parse_account_proxy(a.proxy_url.as_deref().unwrap_or_default()).ok())
+        .flatten()
+    };
+    let _ = self
+      .update_group_message_state(
+        app,
+        group_id,
+        msg_id,
+        GroupReplyStatus::Streaming,
+        None,
+        Some(None),
+        false,
+      )
+      .await;
+    let (prog_tx, mut prog_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let mgr_prog = Arc::clone(self);
+    let app_prog = app.clone();
+    let gid_prog = group_id.to_string();
+    let mid_prog = msg_id.to_string();
+    let fwd_handle = tauri::async_runtime::spawn(async move {
+      while let Some(partial) = prog_rx.recv().await {
+        let _ = mgr_prog
+          .update_group_message_state(
+            &app_prog,
+            &gid_prog,
+            &mid_prog,
+            GroupReplyStatus::Streaming,
+            Some(partial),
+            None,
+            false,
+          )
+          .await;
+      }
+    });
+    let outcome = crate::protocol_xiaodou::send_and_stream_reply(
+      proxy_url.as_ref(),
+      &cookie_header,
+      &prompt_text,
+      false,
+      Some(prog_tx),
+    )
+    .await;
+    let _ = fwd_handle.await;
+    match outcome {
+      crate::protocol_client::ProtocolOutcome::Ok(reply) => {
+        let mut text = reply.text.trim().to_string();
+        for media in &reply.media {
+          if !text.contains(&media.url) {
+            text.push_str(&format!("\n![{}]({})", media.kind, media.url));
+          }
+        }
+        if text.is_empty() {
+          self
+            .update_group_message_state(
+              app,
+              group_id,
+              msg_id,
+              GroupReplyStatus::Error,
+              None,
+              Some(Some("小豆原生通道返回空回复".to_string())),
+              true,
+            )
+            .await;
+          return XiaodouTurnOutcome::Failed;
+        }
+        self
+          .update_group_message_state(
+            app,
+            group_id,
+            msg_id,
+            GroupReplyStatus::Done,
+            Some(text.clone()),
+            Some(None),
+            true,
+          )
+          .await;
+        XiaodouTurnOutcome::Done(text)
+      }
+      crate::protocol_client::ProtocolOutcome::NeedsAuth(err) => {
+        self
+          .update_group_message_state(
+            app,
+            group_id,
+            msg_id,
+            GroupReplyStatus::Error,
+            None,
+            Some(Some(format!("{err}，请打开小豆账号重新登录"))),
+            true,
+          )
+          .await;
+        XiaodouTurnOutcome::Failed
+      }
+      crate::protocol_client::ProtocolOutcome::FallbackWebView(_err) => {
+        XiaodouTurnOutcome::FallbackWebView
+      }
+    }
+  }
+
   async fn execute_external_member_turn(
     self: &Arc<Self>,
     app: &AppHandle,

@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 #[allow(dead_code)]
 pub enum ResolvedMemberTransport {
   WebView { key: AccountKey },
+  /// 小豆原生协议直连（与豆包网页版分开的独立平台）。
+  XiaodouNative { key: AccountKey },
   OpenAiApi { agent: ExternalAgentRecord },
   LocalCli { agent: ExternalAgentRecord },
 }
@@ -178,7 +180,7 @@ pub fn build_cli_args_and_stdin(args: &[String], prompt: &str) -> (Vec<String>, 
 /// Mozilla 根证书 + ring provider 后不依赖平台初始化，证书校验不降级
 /// （代价：不认系统/企业自装 CA，公网 API 不受影响）。
 #[cfg(not(desktop))]
-fn mobile_bundled_roots_tls_config() -> rustls::ClientConfig {
+pub(crate) fn mobile_bundled_roots_tls_config() -> rustls::ClientConfig {
   let mut roots = rustls::RootCertStore::empty();
   roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
   let mut tls = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(

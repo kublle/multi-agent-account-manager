@@ -32,13 +32,13 @@ if-addrs = "0.13"
 tauri = { version = "=2.12.6", features = ["unstable", "tray-icon", "image-png"] }
 tauri-plugin-global-shortcut = "2.3.2"
 open = "5"
-reqwest = { version = "0.13", default-features = false, features = ["native-tls", "http2", "system-proxy"] }
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "http2", "system-proxy", "json", "gzip", "deflate"] }
 
 # 移动端群聊 API 成员直连：reqwest + rustls（ring provider，避免 aws-lc 的 C/cmake 工具链）。
 # 证书校验不走 rustls-platform-verifier（安卓需 JNI 初始化，未初始化会 panic），
 # 改为代码里显式注入 webpki-roots 内置 Mozilla 根证书，见 group_transport.rs。
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
-reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "json", "gzip", "deflate"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
 

@@ -2533,3 +2533,11 @@ mod tests {
     );
   }
 }
+
+/// 原生协议直连的 reqwest builder：移动端注入 webpki 内置根证书（与 group_transport 一致），桌面走系统 TLS。
+pub fn new_reqwest_client_builder() -> reqwest::ClientBuilder {
+  let builder = reqwest::Client::builder();
+  #[cfg(not(desktop))]
+  let builder = builder.use_preconfigured_tls(crate::group_transport::mobile_bundled_roots_tls_config());
+  builder
+}
