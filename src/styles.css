@@ -290,7 +290,8 @@ body,
 }
 
 .mobile-provider-picker {
-  flex: 1;
+  flex: 0 1 52%;
+  max-width: 52%;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -306,6 +307,7 @@ body,
 
 .mobile-provider-select {
   flex: 1;
+  width: 100%;
   min-width: 0;
   height: 38px;
   padding: 0 36px 0 12px;
@@ -4369,3 +4371,22 @@ body,
 .about-license{margin-top:12px}
 .about-license summary{cursor:pointer;font-size:14px}
 .license-text{max-height:220px;overflow:auto;white-space:pre-wrap;font-size:11px;line-height:1.5;opacity:.85}
+
+.mobile-top-btn {
+  flex: 0 0 auto;
+  height: 38px;
+  padding: 0 14px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: #ffffff;
+  color: var(--text-main);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.mobile-top-btn.active {
+  background: var(--primary);
+  color: #ffffff;
+  border-color: var(--primary);
+}

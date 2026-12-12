@@ -59,6 +59,7 @@ const PLATFORM_PRESETS: Array<{ id: string; label: string; entryUrl: string }> =
   { id: "hark", label: "Hark", entryUrl: "https://app.hark.com/" },
   { id: "chatgpt", label: "ChatGPT", entryUrl: "https://chatgpt.com/" },
   { id: "grok", label: "Grok", entryUrl: "https://grok.com/" },
+  { id: "workbuddy", label: "WorkBuddy", entryUrl: "https://www.workbuddy.cn/app" },
   { id: "doubao", label: "豆包 Doubao", entryUrl: "https://www.doubao.com/chat/" },
   { id: "xiaodou", label: "小豆（原生）", entryUrl: "https://www.doubao.com/chat/" },
   { id: "deepseek", label: "DeepSeek", entryUrl: "https://chat.deepseek.com/" },
@@ -68,7 +69,6 @@ const PLATFORM_PRESETS: Array<{ id: string; label: string; entryUrl: string }> =
   { id: "xingchen", label: "星辰超级智能体", entryUrl: "" },
   { id: "codex", label: "Codex", entryUrl: "https://chatgpt.com/codex" },
   { id: "dsh", label: "DSH", entryUrl: "" },
-  { id: "workbuddy", label: "WorkBuddy", entryUrl: "" },
   { id: "__custom__", label: "自定义网址", entryUrl: "" },
 ];
 
@@ -1844,7 +1844,8 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
     const saving = Boolean(modal.saving);
     const proxyTesting = Boolean(modal.proxyTesting);
     const supportsProxy = supportsAccountProxy(platform);
-    const title = creating ? "添加 Agent 账号" : "账号设置";
+    const addPlatformLabel = PLATFORM_PRESETS.find((preset) => preset.id === (modal.kind === "add" ? (modal.platformChoice ?? modal.providerId) : ""))?.label;
+    const title = creating ? `添加 ${addPlatformLabel ?? "Agent"} 账号` : "账号设置";
     const aliasPlaceholder = creating
       ? "备注名称（留空则自动获取登录邮箱）"
       : "备注名称（留空保留原备注）";
@@ -1863,11 +1864,6 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
         <div class="modal-card">
           <div class="modal-title">${title}</div>
           ${creating ? `
-            <label class="modal-desc" for="modal-platform-select">选择 Agent 平台</label>
-            <select id="modal-platform-select" class="modal-input" ${saving ? "disabled" : ""}>
-              ${PLATFORM_PRESETS.map((preset) => `<option value="${escapeHtml(preset.id)}" ${platformChoice === preset.id ? "selected" : ""}>${escapeHtml(preset.label)}</option>`).join("")}
-              ${(state.customProviders ?? []).filter((c) => !PLATFORM_PRESETS.some((preset) => preset.id === c.id)).map((c) => `<option value="${escapeHtml(c.id)}" ${platformChoice === c.id ? "selected" : ""}>${escapeHtml(c.name)}</option>`).join("")}
-            </select>
             ${(platformChoice === "__custom__" || PLATFORM_PRESETS.some((preset) => preset.id === platformChoice && !preset.entryUrl)) ? `
               <label class="modal-desc" for="modal-custom-name-input">平台名称</label>
               <input id="modal-custom-name-input" class="modal-input" maxlength="40" placeholder="例如 DSH / WorkBuddy / 我的 Agent" value="${escapeHtml(addModal?.customNameDraft ?? "")}" ${saving ? "disabled" : ""} />
@@ -3518,9 +3514,10 @@ function render(): void {
                   (opt) => `<option value="${escapeHtml(opt.id)}" ${!isGroupsView && opt.id === provider.id ? "selected" : ""}>${escapeHtml(opt.label)}</option>`
                 )
                 .join("")}
-              <option value="__groups__" ${isGroupsView ? "selected" : ""}>群聊${anyGroupNeedsAuth ? "（有账号需登录）" : ""}</option>
             </select>
           </label>
+          <button id="mobile-api-btn" class="mobile-top-btn" type="button">API</button>
+          <button id="mobile-group-tab-btn" class="mobile-top-btn ${isGroupsView ? "active" : ""}" type="button">群聊${anyGroupNeedsAuth ? "•" : ""}</button>
         </div>
         ${showMobileGroupChat
           ? `<div class="mobile-group-chat-pane">${renderGroupRightStage(snapshot)}${renderModal(snapshot, provider)}</div>`
@@ -3703,7 +3700,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     await openExternalAgentsModal();
   };
   document
-    .querySelector("#manage-external-agents-btn")
+    .querySelector("#manage-external-agents-btn, #mobile-api-btn")
     ?.addEventListener("click", handleOpenExternalAgents);
   document
     .querySelector("#open-external-agents-from-group-btn")
@@ -5809,19 +5806,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       });
     });
 
-  document.querySelector<HTMLSelectElement>("#modal-platform-select")?.addEventListener("change", (ev) => {
-    if (modal.kind !== "add") return;
-    const value = (ev.target as HTMLSelectElement).value;
-    modal.platformChoice = value;
-    const preset = PLATFORM_PRESETS.find((preset) => preset.id === value);
-    if (preset && preset.id !== "__custom__") {
-      modal.providerId = preset.id;
-      if (!preset.entryUrl && !(modal.customNameDraft ?? "").trim()) {
-        modal.customNameDraft = preset.label;
-      }
-    }
-    render();
-  });
 
   document.querySelector("#modal-cancel-btn")?.addEventListener("click", async () => {
     if (modal.kind === "update" && updateState.installing) return;
