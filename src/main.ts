@@ -190,6 +190,7 @@ type ModalMode =
       copyHint?: string;
       error?: string;
     }
+  | { kind: "online-agents" }
   | { kind: "update" };
 
 type ProviderLogoSpec = { src: string; fullBleed: boolean; monoDark?: boolean };
@@ -1449,9 +1450,43 @@ function formatGroupPickerHint(
     : `支持网页账号与 API / CLI 混合协同（已选 ${selectedCount}/30）。`;
 }
 
+function onlineAgentEntries(state: ManagerSnapshot): Array<{ name: string; platform: string; status: string }> {
+  const web = state.accounts
+    .filter((a) => a.authState !== "logged_out" && !findAccountPageError(state, a))
+    .map((a) => ({
+      name: a.alias,
+      platform: state.providers.find((p) => canonicalProviderId(p.id) === canonicalProviderId(a.providerId))?.name ?? a.providerId,
+      status: a.authState === "authenticated" ? "已登录" : "在线",
+    }));
+  const external = (state.externalAgents ?? []).map((e) => ({
+    name: e.name,
+    platform: e.kind === "openai_api" ? "API Agent" : "CLI Agent",
+    status: "已配置",
+  }));
+  return [...web, ...external];
+}
+
 function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
   const platform = state.platform;
   if (modal.kind === "none") return "";
+  if (modal.kind === "online-agents") {
+    const entries = onlineAgentEntries(state);
+    return `
+      <div class="${modalOverlayClass()}" role="dialog" aria-modal="true" aria-label="在线 Agent 列表">
+        <div class="modal-card online-agents-card">
+          <div class="modal-title">在线 Agent（${entries.length}）</div>
+          <div class="online-agent-list">
+            ${entries.length ? entries.map((e) => `
+              <div class="online-agent-row">
+                <span class="online-agent-dot" aria-hidden="true"></span>
+                <span class="online-agent-main"><strong>${escapeHtml(e.name)}</strong><small>${escapeHtml(e.platform)}</small></span>
+                <span class="online-agent-status">${escapeHtml(e.status)}</span>
+              </div>`).join("") : `<div class="modal-hint">当前没有在线账号，请先添加并登录 Agent。</div>`}
+          </div>
+          <div class="modal-footer"><button id="modal-cancel-btn" class="btn primary" type="button">关闭</button></div>
+        </div>
+      </div>`;
+  }
   if (modal.kind === "update") {
     return renderUpdateModal();
   }
@@ -3644,6 +3679,7 @@ function render(): void {
                 .join("")}
             </select>
           </label>
+          <button id="mobile-online-agents-btn" class="mobile-top-btn mobile-online-btn" type="button" aria-label="查看在线 Agent 列表"><span class="online-agent-dot" aria-hidden="true"></span>在线 ${onlineAgentEntries(snapshot).length}</button>
           <button id="mobile-api-btn" class="mobile-top-btn" type="button">API</button>
           <button id="mobile-group-tab-btn" class="mobile-top-btn ${isGroupsView ? "active" : ""}" type="button">群聊${anyGroupNeedsAuth ? "•" : ""}</button>
         </div>
@@ -3763,6 +3799,10 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const targetId = state.activeGroupId ?? state.groupChats[0]?.id ?? null;
       await callCommand("select_group_chat", { groupId: targetId });
     });
+
+  document.querySelector("#mobile-online-agents-btn")?.addEventListener("click", async () => {
+    await setModal({ kind: "online-agents" });
+  });
 
   document
     .querySelector<HTMLSelectElement>("#mobile-provider-select")

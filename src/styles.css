@@ -244,6 +244,7 @@ body,
 }
 
 .mobile-tabs {
+  position: relative;
   display: flex;
   background: var(--rail-bg);
   border-bottom: 1px solid var(--border);
@@ -290,8 +291,8 @@ body,
 }
 
 .mobile-provider-picker {
-  flex: 0 1 46%;
-  max-width: 210px;
+  flex: 0 1 38%;
+  max-width: 168px;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -4425,3 +4426,33 @@ body,
 #mobile-api-btn {
   margin-left: auto;
 }
+/* 爹地要求：顶部中间在线 Agent 按键，点击显示在线账号列表 */
+.mobile-online-btn {
+  position: absolute;
+  left: 50%;
+  top: 8px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  z-index: 2;
+}
+.online-agent-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--online);
+  flex: 0 0 auto;
+}
+.online-agents-card { max-height: min(72vh, 620px); display: flex; flex-direction: column; }
+.online-agent-list { overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 4px 0; }
+.online-agent-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--list-bg);
+}
+.online-agent-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.online-agent-main strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.online-agent-main small { color: var(--text-sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.online-agent-status { color: var(--online); font-size: 12px; font-weight: 600; white-space: nowrap; }
