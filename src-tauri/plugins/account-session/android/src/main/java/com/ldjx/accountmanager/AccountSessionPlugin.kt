@@ -157,6 +157,7 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
      * 双击返回才退到后台，避免在群聊页一按返回直接退出应用。
      */
     override fun load(webView: WebView) {
+        CrashLog.install(activity)
         if (backCallbackInstalled) return
         val compActivity = activity as? ComponentActivity ?: return
         backCallbackInstalled = true
@@ -311,6 +312,7 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                     return@runOnUiThread
                 }
                 RecentAccountPages.discardProfile(args.uuid)
+                GroupWebViewPool.release(args.uuid)
                 val store = ProfileStore.getInstance()
                 if (store.allProfileNames.contains(args.uuid)) {
                     val deleted = store.deleteProfile(args.uuid)
@@ -836,6 +838,9 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
             invoke.reject("群聊脚本参数解析失败: ${t.message ?: t.javaClass.simpleName}")
             return
         }
+        // 群聊前释放驻留的账号页：驻留页+后台池+主界面多个全屏 WebView
+        // 同时存活是真机卡死/被系统杀进程的主因，功能稳定优先。
+        activity.runOnUiThread { RecentAccountPages.clearAll() }
         GroupWebViewPool.eval(
             activity = activity,
             providerId = args.providerId,

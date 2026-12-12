@@ -1011,7 +1011,19 @@ class AccountWebActivity : AppCompatActivity() {
         if (mainInputEnabled) currentSpec?.let(::startIdentityProbeLoop)
     }
 
+    private fun flushProfileCookies(view: WebView?) {
+        // 登录态及时落盘，进程被杀后账号不退出
+        if (view == null) return
+        runCatching {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                WebViewCompat.getProfile(view).cookieManager.flush()
+            }
+        }
+    }
+
     override fun onPause() {
+        flushProfileCookies(mainWebView)
+        flushProfileCookies(popupWebView)
         stopIdentityProbeLoop()
         mainWebView?.onPause()
         popupWebView?.onPause()
@@ -1851,6 +1863,7 @@ class AccountWebActivity : AppCompatActivity() {
         destroyPopupWebView()
         mainWebContainer.removeAllViews()
         if (view == null) return
+        flushProfileCookies(view)
         view.setDownloadListener(null)
         view.removeJavascriptInterface(ANDROID_DOWNLOAD_BRIDGE_NAME)
         if (retain && spec != null) {

@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.View
+import android.view.MotionEvent
 import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
@@ -27,7 +28,14 @@ import java.util.concurrent.TimeUnit
  * 每个账号一个隐藏 WebView（MULTI_PROFILE 隔离登录态），挂在当前 Activity
  * decorView 的 1x1 透明容器里，避免 JS 定时器被节流。
  */
-object GroupWebViewPool {
+/** 全屏透明容器：触摸必须穿透，否则后台页盖住主界面、点击全被吃掉，像卡死。 */
+private class TouchThroughLayout(context: android.content.Context) : FrameLayout(context) {
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean = false
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean = false
+    override fun onTouchEvent(ev: MotionEvent): Boolean = false
+}
+
+object GroupWebViewPool : android.content.ComponentCallbacks2 {
     private const val MAX_POOL = 2
     private const val IDLE_TIMEOUT_MS = 5 * 60_000L
 
@@ -37,6 +45,7 @@ object GroupWebViewPool {
         @Volatile var allowedHosts: List<String> = emptyList()
         @Volatile var autoApprove: Boolean = false
         val lock = Semaphore(1)
+        @Volatile var busy: Boolean = false
     }
 
     private val pool = ConcurrentHashMap<String, Entry>()
@@ -60,11 +69,64 @@ object GroupWebViewPool {
         mainHandler.post { entries.forEach { destroyEntry(it) } }
     }
 
+    private fun flushCookies(view: WebView) {
+        // 登录态及时落盘：进程被杀/崩溃后 cookie 不丢，账号不退出。
+        runCatching {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                WebViewCompat.getProfile(view).cookieManager.flush()
+            }
+        }
+    }
+
     private fun destroyEntry(entry: Entry) {
         runCatching {
-            (entry.view.parent as? ViewGroup)?.removeView(entry.view)
+            flushCookies(entry.view)
+            val parent = entry.view.parent as? ViewGroup
+            parent?.removeView(entry.view)
+            (parent?.parent as? ViewGroup)?.removeView(parent)
             entry.view.stopLoading()
             entry.view.destroy()
+        }
+    }
+
+    private val idleHandler = Handler(Looper.getMainLooper())
+
+    /** 空闲 90 秒销毁后台页（profile 登录态已落盘，重开只是重新加载），防内存常驻。 */
+    private fun scheduleIdleDestroy(k: String, entry: Entry) {
+        idleHandler.postDelayed({
+            if (!entry.busy &&
+                SystemClock.elapsedRealtime() - entry.lastUsedMs >= 90_000L &&
+                pool.remove(k, entry)
+            ) {
+                CrashLog.log("GroupWebViewPool idle destroy $k")
+                destroyEntry(entry)
+            }
+        }, 95_000L)
+    }
+
+    @Volatile private var callbacksRegistered = false
+    private fun registerTrimCallbacks(activity: Activity) {
+        if (callbacksRegistered) return
+        callbacksRegistered = true
+        runCatching { activity.applicationContext.registerComponentCallbacks(this) }
+    }
+
+    override fun onTrimMemory(level: Int) = onTrimMemoryInternal(level)
+    override fun onLowMemory() = onTrimMemoryInternal(
+        android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+    )
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {}
+
+    /** 系统内存吃紧时释放空闲后台页，避免整个进程被杀。 */
+    private fun onTrimMemoryInternal(level: Int) {
+        if (level < android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) return
+        CrashLog.log("GroupWebViewPool trimMemory level=$level pool=${pool.size}")
+        val now = SystemClock.elapsedRealtime()
+        for ((k, entry) in pool.entries.toList()) {
+            val idle = !entry.busy && now - entry.lastUsedMs > 10_000L
+            if (idle && pool.remove(k, entry)) {
+                mainHandler.post { destroyEntry(entry) }
+            }
         }
     }
 
@@ -72,7 +134,7 @@ object GroupWebViewPool {
         val now = SystemClock.elapsedRealtime()
         val sorted = pool.entries.sortedBy { it.value.lastUsedMs }
         for ((k, entry) in sorted) {
-            if (k == keepKey) continue
+            if (k == keepKey || entry.busy) continue
             if (pool.size <= MAX_POOL && now - entry.lastUsedMs < IDLE_TIMEOUT_MS) break
             if (pool.remove(k, entry)) {
                 mainHandler.post { destroyEntry(entry) }
@@ -95,6 +157,7 @@ object GroupWebViewPool {
         autoApprove: Boolean = false,
         callback: (String?, String?, String?) -> Unit,
     ) {
+        registerTrimCallbacks(activity)
         ioExecutor.execute {
           try {
             val k = key(providerId, uuid)
@@ -116,6 +179,7 @@ object GroupWebViewPool {
                 callback(null, null, "该账号正在处理上一条消息，请稍后重试")
                 return@execute
             }
+            entry.busy = true
             try {
                 entry.allowedHosts = allowedHosts
                 entry.autoApprove = autoApprove
@@ -129,6 +193,7 @@ object GroupWebViewPool {
                 val wrapped = AutoApproveScript.script(autoApprove) + "\n" + script
                 val result = evalOnMain(entry, wrapped, timeoutMs)
                 entry.lastUsedMs = SystemClock.elapsedRealtime()
+                mainHandler.post { flushCookies(entry.view) }
                 if (result == null) {
                     callback(null, currentUrl(entry), "页面脚本执行超时")
                 } else {
@@ -137,7 +202,9 @@ object GroupWebViewPool {
             } catch (t: Throwable) {
                 callback(null, null, "后台 WebView 执行失败: ${t.message ?: "unknown"}")
             } finally {
+                entry.busy = false
                 entry.lock.release()
+                scheduleIdleDestroy(k, entry)
             }
           } catch (t: Throwable) {
             // 池创建/锁等待等异常也不能让回调悬空或冒泡崩溃
@@ -162,7 +229,9 @@ object GroupWebViewPool {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return null
         val latch = java.util.concurrent.CountDownLatch(1)
         var created: Entry? = null
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
         mainHandler.post {
+            if (cancelled.get()) { latch.countDown(); return@post }
             try {
                 val wv = WebView(MutableContextWrapper(activity.applicationContext))
                 WebViewCompat.setProfile(wv, uuid)
@@ -204,6 +273,11 @@ object GroupWebViewPool {
                         WebViewCompat.addDocumentStartJavaScript(wv, BACKGROUND_BOOT_SCRIPT, setOf("*"))
                     }
                 }
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                    runCatching {
+                        wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                    }
+                }
                 wv.webChromeClient = android.webkit.WebChromeClient()
                 val entryRef = arrayOfNulls<Entry>(1)
                 wv.webViewClient = object : WebViewClient() {
@@ -226,6 +300,7 @@ object GroupWebViewPool {
 
                     override fun onPageFinished(view: WebView, url: String?) {
                         entryRef[0]?.pageReady = true
+                        flushCookies(view)
                         val enabled = entryRef[0]?.autoApprove ?: false
                         runCatching {
                             view.evaluateJavascript(AppBannerGuardScript.SCRIPT, null)
@@ -237,6 +312,7 @@ object GroupWebViewPool {
                         view: WebView,
                         detail: RenderProcessGoneDetail,
                     ): Boolean {
+                        CrashLog.log("GroupWebView renderProcessGone crashed=${detail.didCrash()}")
                         val e = entryRef[0]
                         if (e != null) {
                             pool.entries.removeIf { it.value === e }
@@ -255,7 +331,11 @@ object GroupWebViewPool {
                 latch.countDown()
             }
         }
-        latch.await(10, TimeUnit.SECONDS)
+        if (!latch.await(10, TimeUnit.SECONDS)) {
+            cancelled.set(true)
+            CrashLog.log("GroupWebViewPool createEntry timeout")
+            return null
+        }
         return created
     }
 
@@ -264,9 +344,21 @@ object GroupWebViewPool {
             if (activity.isFinishing || activity.isDestroyed) return
             // Activity 重建后旧 baseContext 已销毁，复用池页面前先重绑当前 Activity
             (wv.context as? MutableContextWrapper)?.baseContext = activity
-            if (wv.parent != null) return
             val decor = activity.window?.decorView as? ViewGroup ?: return
-            val container = FrameLayout(activity)
+            val parent = wv.parent as? ViewGroup
+            if (parent != null) {
+                // 已挂在当前 decor 下就不用动；挂在旧 Activity 上要摘下来重挂
+                var node: View? = parent
+                var inCurrent = false
+                while (node != null) {
+                    if (node === decor) { inCurrent = true; break }
+                    node = node.parent as? View
+                }
+                if (inCurrent) return
+                (parent.parent as? ViewGroup)?.removeView(parent)
+                parent.removeView(wv)
+            }
+            val container = TouchThroughLayout(activity)
             container.layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -274,6 +366,8 @@ object GroupWebViewPool {
             container.alpha = 0f
             container.isClickable = false
             container.isFocusable = false
+            wv.isClickable = false
+            wv.isLongClickable = false
             wv.layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,

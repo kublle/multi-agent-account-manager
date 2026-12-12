@@ -1,4 +1,4 @@
-use crate::providers::{CustomProviderRecord, ProviderId};
+use crate::providers::{preset_provider_specs, CustomProviderRecord, ProviderId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
@@ -406,14 +406,30 @@ fn migrate_from_value(root: Value) -> Result<(AccountsStoreFile, bool), String> 
   let mut dirty = file_version < STORE_VERSION;
   let is_legacy = dirty;
 
-  if let Some(v) = obj
+  // 自定义平台必须原样保留：以前这里把 customProviders 丢弃，
+  // 重启后自定义/预设平台账号全部消失，群成员随之被清（真机已复现）。
+  let mut custom_providers: Vec<CustomProviderRecord> = Vec::new();
+  if let Some(arr) = obj
     .get("customProviders")
     .or_else(|| obj.get("custom_providers"))
+    .and_then(|v| v.as_array())
   {
-    if !v.is_null() {
-      dirty = true;
+    for item in arr {
+      match serde_json::from_value::<CustomProviderRecord>(item.clone()) {
+        Ok(rec) if ProviderId::parse(&rec.id).is_some()
+          && !custom_providers.iter().any(|r| r.id == rec.id) =>
+        {
+          custom_providers.push(rec);
+        }
+        _ => dirty = true,
+      }
     }
   }
+  let known_provider_ids: HashSet<String> = preset_provider_specs()
+    .into_iter()
+    .map(|spec| spec.info.id.as_str().to_string())
+    .chain(custom_providers.iter().map(|r| r.id.clone()))
+    .collect();
 
   let mut accounts = Vec::new();
 
@@ -431,16 +447,14 @@ fn migrate_from_value(root: Value) -> Result<(AccountsStoreFile, bool), String> 
       let provider_id = match item_obj.get("providerId").or_else(|| item_obj.get("provider_id")) {
         Some(v) => {
           let s = v.as_str().ok_or_else(|| "providerId 非法".to_string())?;
-          if s.trim().to_ascii_lowercase().starts_with("custom-") {
-            dirty = true;
-            continue;
-          }
           ProviderId::parse(s).ok_or_else(|| format!("未知服务标识: {s}"))?
         }
         None if is_legacy => ProviderId::muse(),
         None => return Err("新版配置账号缺少 providerId".to_string()),
       };
-      if !provider_id.is_builtin() {
+      // 只丢弃真正未知平台的账号；预设平台（WorkBuddy/小豆等）与
+      // 自定义平台账号必须保留，否则重启后账号消失、群成员被清。
+      if !provider_id.is_builtin() && !known_provider_ids.contains(provider_id.as_str()) {
         dirty = true;
         continue;
       }
@@ -552,7 +566,9 @@ fn migrate_from_value(root: Value) -> Result<(AccountsStoreFile, bool), String> 
     .filter(|v| !v.is_null());
   let last_committed = last_committed_raw
     .and_then(parse_key_or_legacy_muse)
-    .filter(|k| k.provider_id.is_builtin());
+    .filter(|k| {
+      k.provider_id.is_builtin() || known_provider_ids.contains(k.provider_id.as_str())
+    });
   if last_committed_raw.is_some() && last_committed.is_none() {
     dirty = true;
   }
@@ -564,7 +580,9 @@ fn migrate_from_value(root: Value) -> Result<(AccountsStoreFile, bool), String> 
     .and_then(|v| v.as_array())
   {
     for v in arr {
-      if let Some(key) = parse_key_or_legacy_muse(v).filter(|k| k.provider_id.is_builtin()) {
+      if let Some(key) = parse_key_or_legacy_muse(v).filter(|k| {
+        k.provider_id.is_builtin() || known_provider_ids.contains(k.provider_id.as_str())
+      }) {
         if !pending_cleanup.contains(&key) {
           pending_cleanup.push(key);
         }
@@ -761,12 +779,11 @@ fn migrate_from_value(root: Value) -> Result<(AccountsStoreFile, bool), String> 
       if let Some(m_arr) = item_obj.get("members").and_then(|v| v.as_array()) {
         for mv in m_arr {
           if let Some(key) = parse_key_or_legacy_muse(mv) {
-            if valid_account_keys.contains(&(key.provider_id.clone(), key.uuid.clone()))
-              && !members.contains(&key)
-            {
+            // 成员绝不因账号记录暂时缺失被清出群聊（崩溃重启必须保留成员）；
+            // 账号真被删除时由删除账号的流程同步移除成员。
+            let _ = &valid_account_keys;
+            if !members.contains(&key) {
               members.push(key);
-            } else {
-              dirty = true;
             }
           } else {
             dirty = true;
@@ -1062,6 +1079,12 @@ fn migrate_from_value(root: Value) -> Result<(AccountsStoreFile, bool), String> 
         }
       }
 
+      let captain = item_obj
+        .get("captain")
+        .filter(|v| !v.is_null())
+        .and_then(parse_key_or_legacy_muse)
+        .filter(|k| members.contains(k));
+
       group_chats.push(GroupChatRecord {
         id,
         name,
@@ -1074,7 +1097,7 @@ fn migrate_from_value(root: Value) -> Result<(AccountsStoreFile, bool), String> 
         workflow_mode,
         max_relay_hops,
         thread_bindings,
-        captain: None,
+        captain,
       });
     }
   }
@@ -1087,7 +1110,7 @@ fn migrate_from_value(root: Value) -> Result<(AccountsStoreFile, bool), String> 
       pending_cleanup,
       group_chats,
       external_agents,
-      custom_providers: Vec::new(),
+      custom_providers,
       settings,
     },
     dirty,
@@ -1239,7 +1262,7 @@ mod tests {
   }
 
   #[test]
-  fn migrate_custom_providers_settings_and_drops_orphans() {
+  fn migrate_custom_providers_settings_and_keeps_accounts() {
     let raw = json!({
       "version": 2,
       "customProviders": [
@@ -1276,11 +1299,13 @@ mod tests {
       ]
     });
 
-    let (store, dirty) = migrate_from_value(raw).expect("legacy custom provider store should migrate cleanly");
-    assert!(dirty);
-    assert!(store.last_committed.is_none());
-    assert_eq!(store.accounts.len(), 1);
+    let (store, _dirty) = migrate_from_value(raw).expect("custom provider store should migrate cleanly");
+    // 自定义平台与账号重启后必须保留；真正未知平台的孤儿账号才丢弃。
+    assert_eq!(store.custom_providers.len(), 1);
+    assert!(store.last_committed.is_some());
+    assert_eq!(store.accounts.len(), 2);
     assert_eq!(store.accounts[0].alias, "m1");
+    assert_eq!(store.accounts[1].alias, "gemini1");
     assert!(!store.settings.minimize_to_tray);
     assert_eq!(store.settings.global_shortcut, "Alt+Space");
   }
@@ -1327,7 +1352,7 @@ mod tests {
   }
 
   #[test]
-  fn migrate_group_chats_prunes_orphans_and_recovers_inflight_messages() {
+  fn migrate_group_chats_keeps_members_and_recovers_inflight_messages() {
     use super::GroupReplyStatus;
 
     let raw = json!({
@@ -1400,12 +1425,13 @@ mod tests {
     assert!(dirty);
     assert_eq!(store.group_chats.len(), 1);
     let g = &store.group_chats[0];
-    assert_eq!(g.members.len(), 1);
+    // 崩溃重启后成员必须保留，即使账号记录暂时缺失。
+    assert_eq!(g.members.len(), 2);
     assert_eq!(g.members[0].uuid, "00000000-0000-4000-8000-000000000031");
     assert_eq!(g.shared_context, "使用简体中文回答");
     assert_eq!(g.shared_skills.len(), 1);
     assert_eq!(g.shared_skills[0].name, "严谨校验");
-    assert_eq!(g.member_roles.len(), 1);
+    assert_eq!(g.member_roles.len(), 2);
     assert_eq!(g.member_roles[0].role, "主架构师");
     assert_eq!(g.messages.len(), 3);
     assert_eq!(g.messages[0].status, GroupReplyStatus::Done);
@@ -1519,5 +1545,35 @@ mod tests {
     let (migrated_auto, _) = migrate_from_value(with_auto).expect("migrate settings with autoApprove");
     assert!(!migrated_auto.settings.minimize_to_tray);
     assert!(migrated_auto.settings.auto_approve);
+  }
+  #[test]
+  fn preset_platform_accounts_and_members_survive_restart() {
+    // 真机复现：WorkBuddy/小豆账号重启后消失、群成员从 3 位变 1 位。
+    let raw = json!({
+      "version": 2,
+      "accounts": [
+        {"providerId":"muse","uuid":"00000000-0000-4000-8000-000000000061","alias":"88654688"},
+        {"providerId":"workbuddy","uuid":"00000000-0000-4000-8000-000000000062","alias":"buddy"},
+        {"providerId":"xiaodou","uuid":"00000000-0000-4000-8000-000000000063","alias":"小豆"}
+      ],
+      "groupChats": [{
+        "id":"g1","name":"群聊 1",
+        "members":[
+          {"providerId":"muse","uuid":"00000000-0000-4000-8000-000000000061"},
+          {"providerId":"workbuddy","uuid":"00000000-0000-4000-8000-000000000062"},
+          {"providerId":"xiaodou","uuid":"00000000-0000-4000-8000-000000000063"}
+        ],
+        "captain":{"providerId":"workbuddy","uuid":"00000000-0000-4000-8000-000000000062"},
+        "messages":[]
+      }]
+    });
+    let (store, _) = migrate_from_value(raw).expect("preset store should load");
+    assert_eq!(store.accounts.len(), 3);
+    assert_eq!(store.group_chats[0].members.len(), 3);
+    assert_eq!(store.group_chats[0].captain.as_ref().map(|c| c.provider_id.as_str()), Some("workbuddy"));
+    let reserialized = serde_json::to_value(&store).expect("serialize");
+    let (roundtrip, _) = migrate_from_value(reserialized).expect("roundtrip");
+    assert_eq!(roundtrip.accounts.len(), 3);
+    assert_eq!(roundtrip.group_chats[0].members.len(), 3);
   }
 }

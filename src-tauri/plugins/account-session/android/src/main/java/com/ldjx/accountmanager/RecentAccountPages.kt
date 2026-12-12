@@ -18,7 +18,7 @@ import android.webkit.WebViewClient
 import androidx.webkit.WebViewCompat
 
 internal object RecentAccountPages : ComponentCallbacks2 {
-    private const val MAX_ACCOUNT_PAGES = 2
+    private const val MAX_ACCOUNT_PAGES = 1
     private const val IDLE_TIMEOUT_MS = 120_000L
     private data class Entry(val view: WebView, val expiresAt: Long)
 
@@ -93,6 +93,14 @@ internal object RecentAccountPages : ComponentCallbacks2 {
         pages.remove(key)?.view?.destroy()
         pages[key] = Entry(view, SystemClock.elapsedRealtime() + IDLE_TIMEOUT_MS)
         trim(MAX_ACCOUNT_PAGES)
+    }
+
+    /** 群聊开始前释放全部驻留页，给后台群聊 WebView 腾内存。 */
+    fun clearAll() {
+        handler.removeCallbacks(expire)
+        val views = pages.values.map { it.view }
+        pages.clear()
+        views.forEach { runCatching { it.destroy() } }
     }
 
     fun discardProfile(uuid: String) {
