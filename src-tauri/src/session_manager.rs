@@ -14735,7 +14735,8 @@ impl SessionManager {
           Err("移动端不支持本地 CLI 成员，已跳过（请改用 API 成员或在桌面端使用）".to_string())
         }
         }
-      },
+        }
+      }
     )
     .await
     {
