@@ -256,12 +256,9 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                 // 落定后暂停后台页省电省内存，下次 eval 再 onResume。
                 // 但加载中绝不 onPause：暂停会冻住导航，页面停在 about:blank，
                 // 下一轮重试又重新 loadUrl 反复打断，永远找不到输入框。
-                mainHandler.post {
-                    flushCookies(entry.view)
-                    if (!entry.loading && entry.pageReady) {
-                        runCatching { entry.view.onPause() }
-                    }
-                }
+                // 不再 onPause 后台页：真机 blank 复现与暂停竞态有关，
+                // 空闲 30 秒销毁已足够省内存，稳定优先。
+                mainHandler.post { flushCookies(entry.view) }
                 if (entry.pendingRelease) {
                     pool.remove(k, entry)
                     mainHandler.post { destroyEntry(entry) }
@@ -341,7 +338,7 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                 // CSS 视口过小，SPA 输入框不渲染，群聊找不到输入框。
                 // 真实屏幕尺寸渲染，靠容器 alpha=0 隐藏、触摸穿透不挡主界面。
                 wv.visibility = View.VISIBLE
-                wv.alpha = 0f
+                wv.alpha = 0.01f
                 wv.isFocusable = false
                 wv.isFocusableInTouchMode = false
                 if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
@@ -475,7 +472,7 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
             val heightPx = minOf(dm.heightPixels, BG_MAX_HEIGHT_PX).coerceAtLeast(480)
             val container = TouchThroughLayout(activity)
             container.layoutParams = FrameLayout.LayoutParams(widthPx, heightPx)
-            container.alpha = 0f
+            container.alpha = 0.01f
             container.isClickable = false
             container.isFocusable = false
             wv.isClickable = false
