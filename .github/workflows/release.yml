@@ -125,10 +125,13 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           umask 077
-          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then export ANDROID_KEY_ALIAS=android-release; export ANDROID_KEY_PASSWORD=android-release; export ANDROID_KEYSTORE_PASSWORD=android-release; fi
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "缺少固定签名 secrets，已停止构建，避免随机签名" >&2
+            exit 1
+          fi
           keystore="$RUNNER_TEMP/android-release.keystore"
           trap 'rm -f "$keystore"' EXIT
-          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then keytool -genkeypair -v -keystore "$keystore" -storepass android-release -keypass android-release -alias android-release -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Account Manager"; else printf %s "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"; fi
+          printf %s "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
           "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" sign \
             --ks "$keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
             --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
