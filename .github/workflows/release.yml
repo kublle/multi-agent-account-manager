@@ -139,6 +139,15 @@ jobs:
             src-tauri/gen/android/app/build/outputs/apk/universal/release/*-unsigned.apk
       - name: Verify APK signature
         run: '"$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify "$RUNNER_TEMP"/account-manager-*.apk'
+      - name: Enforce APK size limit (50MB)
+        run: |
+          apk=$(ls "$RUNNER_TEMP"/account-manager-*.apk | head -n 1)
+          size=$(stat -c%s "$apk")
+          echo "APK size: $size bytes"
+          if [ "$size" -gt 52428800 ]; then
+            echo "APK exceeds 50MB limit: $size bytes" >&2
+            exit 1
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: android-arm64-${{ env.APK_VARIANT }}
@@ -202,7 +211,7 @@ jobs:
           path: ${{ runner.temp }}/artifacts/windows
       - uses: actions/download-artifact@v7
         with:
-          name: android-universal-release
+          name: android-arm64-release
           path: ${{ runner.temp }}/artifacts/android
       - uses: actions/download-artifact@v7
         with:
