@@ -4242,3 +4242,96 @@ body,
   border-color: var(--border-strong);
   color: var(--text-main);
 }
+
+/* 移动端群聊（单栏：群列表 / 聊天窗二选一） */
+.mobile-shell .mobile-tab {
+  position: relative;
+}
+
+.mobile-shell .mobile-tab .warn-dot {
+  top: 4px;
+  right: 6px;
+}
+
+.mobile-shell .mobile-tab svg {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.mobile-group-chat-pane {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.mobile-group-chat-pane .group-chat-stage {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+}
+
+.mobile-group-chat-pane .inline-modal {
+  inset: 0;
+  z-index: 50;
+}
+
+.mobile-shell .column-header {
+  padding: 0 10px;
+}
+
+.mobile-shell .header-actions .icon-btn {
+  padding: 0 8px;
+}
+
+.mobile-shell .group-chat-header {
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.mobile-shell .group-header-title-row {
+  flex-wrap: wrap;
+}
+
+.mobile-shell .mobile-group-back-btn {
+  flex-shrink: 0;
+}
+
+.mobile-shell .group-header-actions {
+  flex-wrap: wrap;
+}
+
+.mobile-shell .group-member-bar {
+  max-height: 76px;
+  overflow-y: auto;
+}
+
+.mobile-shell .group-messages {
+  padding: 12px;
+}
+
+.mobile-shell .group-msg {
+  max-width: 96%;
+}
+
+.mobile-shell .group-composer {
+  padding: 8px 12px 10px;
+}
+
+.mobile-shell .group-chat-input {
+  font-size: 16px;
+}
+
+.mobile-shell .group-target-chips.grouped {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+}
+
+.mobile-shell .target-category-group {
+  flex-shrink: 0;
+}

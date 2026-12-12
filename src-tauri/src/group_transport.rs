@@ -2,13 +2,11 @@ use crate::storage::{now_ms, normalize_uuid, AccountKey, ExternalAgentKind, Exte
 use url::Url;
 use uuid::Uuid;
 
-#[cfg(desktop)]
 use serde_json::Value;
 #[cfg(desktop)]
 use std::io::{Read, Write};
 #[cfg(desktop)]
 use std::process::{Command, Stdio};
-#[cfg(desktop)]
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
@@ -116,7 +114,6 @@ pub fn normalize_external_agent_input(
   }
 }
 
-#[cfg_attr(not(desktop), allow(dead_code))]
 pub fn build_openai_endpoint(base_url: &str) -> String {
   let clean = base_url.trim().trim_end_matches('/');
   if clean.ends_with("/chat/completions") {
@@ -126,9 +123,7 @@ pub fn build_openai_endpoint(base_url: &str) -> String {
   }
 }
 
-#[cfg_attr(not(desktop), allow(dead_code))]
 pub fn extract_openai_sse_delta(line: &str) -> Option<String> {
-  #[cfg(desktop)]
   {
     let trimmed = line.trim();
     let payload = trimmed.strip_prefix("data:")?.trim();
@@ -162,11 +157,6 @@ pub fn extract_openai_sse_delta(line: &str) -> Option<String> {
     }
     None
   }
-  #[cfg(not(desktop))]
-  {
-    let _ = line;
-    None
-  }
 }
 
 #[cfg_attr(not(desktop), allow(dead_code))]
@@ -183,7 +173,23 @@ pub fn build_cli_args_and_stdin(args: &[String], prompt: &str) -> (Vec<String>, 
   }
 }
 
-#[cfg(desktop)]
+/// 移动端 TLS 配置：reqwest 0.13 的 rustls 默认走 rustls-platform-verifier，
+/// 安卓上未做 JNI 初始化时首次握手会 panic。显式注入 webpki-roots 内置
+/// Mozilla 根证书 + ring provider 后不依赖平台初始化，证书校验不降级
+/// （代价：不认系统/企业自装 CA，公网 API 不受影响）。
+#[cfg(not(desktop))]
+fn mobile_bundled_roots_tls_config() -> rustls::ClientConfig {
+  let mut roots = rustls::RootCertStore::empty();
+  roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+  rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+    rustls::crypto::ring::default_provider(),
+  ))
+  .with_safe_default_protocol_versions()
+  .expect("ring provider supports the default TLS protocol versions")
+  .with_root_certificates(roots)
+  .with_no_client_auth()
+}
+
 pub async fn execute_openai_api_turn<F>(
   agent: &ExternalAgentRecord,
   system_prompt: &str,
@@ -194,9 +200,12 @@ where
   F: FnMut(String),
 {
   let endpoint = build_openai_endpoint(&agent.base_url);
-  let client = reqwest::Client::builder()
+  let client_builder = reqwest::Client::builder()
     .connect_timeout(Duration::from_secs(15))
-    .timeout(Duration::from_secs(120))
+    .timeout(Duration::from_secs(120));
+  #[cfg(not(desktop))]
+  let client_builder = client_builder.use_preconfigured_tls(mobile_bundled_roots_tls_config());
+  let client = client_builder
     .build()
     .map_err(|e| format!("初始化 API HTTP 客户端失败: {e}"))?;
 

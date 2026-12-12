@@ -297,6 +297,7 @@ let modal: ModalMode = { kind: "none" };
 let optimisticSwitching: AccountKey | null = null;
 let busy = false;
 let viewMode: "provider" | "groups" = "provider";
+let mobileGroupPane: "list" | "chat" = "list";
 let lastGroupListScroll = 0;
 let shouldAnimateModal = false;
 let modalOverlayScrollTop = 0;
@@ -374,10 +375,6 @@ function isMobilePlatform(platform: ManagerSnapshot["platform"] | undefined): bo
 
 function syncViewModeFromSnapshot(state: ManagerSnapshot | null): void {
   if (!state) return;
-  if (isMobilePlatform(state.platform)) {
-    viewMode = "provider";
-    return;
-  }
   if (state.activeGroupId) {
     viewMode = "groups";
   } else if (state.activeAccount || state.switchingAccount) {
@@ -1326,15 +1323,20 @@ function formatGroupPickerHint(
   eligibleCount: number,
   ineligibleCount: number,
   selectedCount: number,
-  hasPickerContent: boolean
+  hasPickerContent: boolean,
+  isMobile = false
 ): string {
   if (eligibleCount === 0 && !hasPickerContent) {
-    return "暂无可用成员，请先登录网页账号或添加 API / CLI 成员。";
+    return isMobile
+      ? "暂无可用成员，请先添加 API 成员（移动端群聊暂仅 API 成员可自动回复）。"
+      : "暂无可用成员，请先登录网页账号或添加 API / CLI 成员。";
   }
   if (ineligibleCount > 0) {
     return `已自动过滤 ${ineligibleCount} 个未登录或登录失效网页账号（已选 ${selectedCount}/30）。`;
   }
-  return `支持网页账号与 API / CLI 混合协同（已选 ${selectedCount}/30）。`;
+  return isMobile
+    ? `移动端群聊暂仅 API 成员可自动回复，网页账号 / CLI 成员将被跳过（已选 ${selectedCount}/30）。`
+    : `支持网页账号与 API / CLI 混合协同（已选 ${selectedCount}/30）。`;
 }
 
 function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
@@ -1622,7 +1624,11 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     const gModal = modal;
     const editing = Boolean(gModal.group);
     const saving = Boolean(gModal.saving);
-    const extAgents = state.externalAgents ?? [];
+    const isMobile = isMobilePlatform(platform);
+    // 移动端隐藏本地 CLI 入口；已选中的 CLI 成员保留在 selectedMembers 中不丢失
+    const extAgents = (state.externalAgents ?? []).filter(
+      (e) => !isMobile || e.kind !== "local_cli"
+    );
     const eligibleCount =
       state.accounts.filter((a) => isAccountGroupEligible(state, a)).length + extAgents.length;
     const ineligibleCount = state.accounts.length + extAgents.length - eligibleCount;
@@ -1678,7 +1684,9 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
 
     const extKindGroups: Array<{ kind: ExternalAgentKind; title: string; pid: "api" | "cli" }> = [
       { kind: "openai_api", title: "OpenAI API", pid: "api" },
-      { kind: "local_cli", title: "本地 CLI", pid: "cli" },
+      ...(isMobile
+        ? []
+        : [{ kind: "local_cli", title: "本地 CLI", pid: "cli" } as const]),
     ];
     const externalGroupHtml = extKindGroups
       .map(({ kind, title, pid }) => {
@@ -1728,7 +1736,8 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       eligibleCount,
       ineligibleCount,
       gModal.selectedMembers.length,
-      Boolean(pickerContent)
+      Boolean(pickerContent),
+      isMobile
     );
 
     return `
@@ -1737,11 +1746,11 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           <div class="modal-title">${editing ? `编辑「${escapeHtml(gModal.group!.name)}」` : "创建群聊"}</div>
           <input id="modal-group-name-input" class="modal-input" maxlength="32" placeholder="群聊名称（如：产品头脑风暴）" aria-label="群聊名称" value="${escapeHtml(gModal.nameDraft)}" ${saving ? "disabled" : ""} />
           <div class="group-picker-head-row">
-            <div class="modal-desc">选择参与群聊的网页账号或 API / CLI 成员</div>
-            <button id="open-external-agents-from-group-btn" class="mini-btn primary-text" type="button" ${saving ? "disabled" : ""}>+ 管理 API/CLI</button>
+            <div class="modal-desc">${isMobile ? "选择参与群聊的成员（移动端暂仅 API 成员可自动回复）" : "选择参与群聊的网页账号或 API / CLI 成员"}</div>
+            <button id="open-external-agents-from-group-btn" class="mini-btn primary-text" type="button" ${saving ? "disabled" : ""}>${isMobile ? "+ 管理 API" : "+ 管理 API/CLI"}</button>
           </div>
           <div class="group-member-picker">
-            ${pickerContent || `<div class="group-picker-empty">当前没有可用成员，可登录网页或点击右上角添加 API / CLI</div>`}
+            ${pickerContent || `<div class="group-picker-empty">${isMobile ? "当前没有可用成员，可点击右上角添加 API 成员" : "当前没有可用成员，可登录网页或点击右上角添加 API / CLI"}</div>`}
           </div>
           <div id="modal-group-hint" class="modal-hint">${escapeHtml(hintText)}</div>
           ${gModal.error ? `<div id="modal-error-box" class="update-error-box" role="alert">${escapeHtml(gModal.error)}</div>` : ""}
@@ -1927,14 +1936,21 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
   if (modal.kind === "external-agents") {
     const eModal = modal;
     const saving = Boolean(eModal.saving);
-    const agents = state.externalAgents ?? [];
-    const presetsHtml = EXTERNAL_AGENT_PRESETS.map(
-      (p, idx) =>
-        `<button class="skill-preset-chip" data-ext-preset-idx="${idx}" type="button" ${saving ? "disabled" : ""}>+ ${escapeHtml(p.label)}</button>`
-    ).join("");
+    const isMobile = isMobilePlatform(platform);
+    // 移动端隐藏本地 CLI 入口（预设保留原下标，绑定按下标取预设）
+    const agents = (state.externalAgents ?? []).filter(
+      (e) => !isMobile || e.kind !== "local_cli"
+    );
+    const presetsHtml = EXTERNAL_AGENT_PRESETS.map((p, idx) => ({ p, idx }))
+      .filter(({ p }) => !isMobile || p.kind !== "local_cli")
+      .map(
+        ({ p, idx }) =>
+          `<button class="skill-preset-chip" data-ext-preset-idx="${idx}" type="button" ${saving ? "disabled" : ""}>+ ${escapeHtml(p.label)}</button>`
+      )
+      .join("");
     const listHtml =
       agents.length === 0
-        ? `<div class="group-picker-empty">暂未配置 API 或本地 CLI 成员，可点击下方预设或手动添加。</div>`
+        ? `<div class="group-picker-empty">${isMobile ? "暂未配置 API 成员，可点击下方预设或手动添加。" : "暂未配置 API 或本地 CLI 成员，可点击下方预设或手动添加。"}</div>`
         : agents
             .map((ext) => {
               const desc =
@@ -1975,8 +1991,8 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     return `
       <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
         <div class="modal-card group-knowledge-modal-card">
-          <div class="modal-title">API / 本地 CLI 混合成员</div>
-          <div class="modal-desc">配置直连 OpenAI 兼容接口或本地 CLI（如 Claude Code / Codex），与网页端账号混编入同一个群聊。</div>
+          <div class="modal-title">${isMobile ? "API 直连成员" : "API / 本地 CLI 混合成员"}</div>
+          <div class="modal-desc">${isMobile ? "配置直连 OpenAI 兼容接口，加入群聊后可在移动端自动回复。本地 CLI 成员请在桌面端管理。" : "配置直连 OpenAI 兼容接口或本地 CLI（如 Claude Code / Codex），与网页端账号混编入同一个群聊。"}</div>
           <div class="ext-agent-list">${listHtml}</div>
           <div class="skill-presets-row">
             <span class="skill-presets-label">快速填充：</span>
@@ -1985,10 +2001,11 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           <div class="skill-editor-box">
             <div class="ext-form-head">
               <span class="skill-editor-title">${eModal.editingId ? "编辑成员" : "新增直连成员"}</span>
+              ${isMobile ? "" : `
               <div class="ext-kind-switch">
                 <button class="mini-btn ${eModal.formKind === "openai_api" ? "primary-text" : ""}" data-ext-kind="openai_api" type="button" ${saving ? "disabled" : ""}>OpenAI API</button>
                 <button class="mini-btn ${eModal.formKind === "local_cli" ? "primary-text" : ""}" data-ext-kind="local_cli" type="button" ${saving ? "disabled" : ""}>本地 CLI</button>
-              </div>
+              </div>`}
             </div>
             <input id="ext-agent-name-input" class="modal-input" maxlength="40" placeholder="群聊显示名称（如：Claude-Code / DeepSeek）" value="${escapeHtml(eModal.nameDraft)}" ${saving ? "disabled" : ""} />
             ${fieldsHtml}
@@ -2411,10 +2428,13 @@ async function openGroupKnowledgeModal(
 }
 
 async function openExternalAgentsModal(editAgent?: ExternalAgentRecord): Promise<void> {
+  const isMobile = isMobilePlatform(snapshot?.platform);
+  // 移动端不编辑本地 CLI 成员，避免把 CLI 成员误改写成 API 成员
+  if (isMobile && editAgent?.kind === "local_cli") return;
   await setModal({
     kind: "external-agents",
     editingId: editAgent?.id ?? null,
-    formKind: editAgent?.kind ?? "openai_api",
+    formKind: isMobile ? "openai_api" : (editAgent?.kind ?? "openai_api"),
     nameDraft: editAgent?.name ?? "",
     baseUrlDraft: editAgent?.baseUrl ?? "",
     apiKeyDraft: editAgent?.apiKey ?? "",
@@ -2608,6 +2628,7 @@ function formatComposerHintText(
 }
 
 function renderGroupMiddleContent(state: ManagerSnapshot, provider: ProviderInfo): string {
+  const isMobile = isMobilePlatform(state.platform);
   const noticeHtml = state.notice
     ? `
       <div class="notice-bar">
@@ -2617,7 +2638,9 @@ function renderGroupMiddleContent(state: ManagerSnapshot, provider: ProviderInfo
     `
     : "";
 
-  const extCount = (state.externalAgents ?? []).length;
+  const extCount = (state.externalAgents ?? []).filter(
+    (e) => !isMobile || e.kind !== "local_cli"
+  ).length;
 
   const listBody =
     state.groupChats.length === 0
@@ -2625,7 +2648,7 @@ function renderGroupMiddleContent(state: ManagerSnapshot, provider: ProviderInfo
         <div class="empty-list">
           <div class="empty-icon-circle">${ICON_GROUP}</div>
           <div>暂无群聊</div>
-          <div>点击右上角「+ 创建群聊」，可混编网页账号与 API / CLI 成员协同对话</div>
+          <div>${isMobile ? "点击右上角「+ 创建群聊」，添加 API 成员即可在移动端群聊（网页账号 / CLI 成员暂不可自动回复）" : "点击右上角「+ 创建群聊」，可混编网页账号与 API / CLI 成员协同对话"}</div>
         </div>
       `
       : state.groupChats
@@ -2694,7 +2717,7 @@ function renderGroupMiddleContent(state: ManagerSnapshot, provider: ProviderInfo
         ${state.groupChats.length > 0 ? `<span class="count-badge">${state.groupChats.length}</span>` : ""}
       </div>
       <div class="header-actions">
-        <button id="manage-external-agents-btn" class="icon-btn ext-header-btn" type="button" title="管理直连 OpenAI API 与本地 CLI 成员">API/CLI${extCount > 0 ? ` (${extCount})` : ""}</button>
+        <button id="manage-external-agents-btn" class="icon-btn ext-header-btn" type="button" title="${isMobile ? "管理直连 OpenAI API 成员" : "管理直连 OpenAI API 与本地 CLI 成员"}">${isMobile ? "API" : "API/CLI"}${extCount > 0 ? ` (${extCount})` : ""}</button>
         <button id="create-group-btn" class="icon-btn primary" type="button">+ 创建群聊</button>
       </div>
     </div>
@@ -2729,6 +2752,7 @@ function getLatestRoundCompletedReplies(
 }
 
 function renderGroupRightStage(state: ManagerSnapshot): string {
+  const isMobile = isMobilePlatform(state.platform);
   const activeGroup = state.activeGroupId
     ? state.groupChats.find((g) => g.id === state.activeGroupId)
     : undefined;
@@ -2739,7 +2763,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
         <div class="stage-card">
           <div class="stage-logo-tile group-stage-icon">${ICON_GROUP}</div>
           <div class="placeholder-title">创建你的跨服务 AI 群聊</div>
-          <div class="placeholder-desc">支持 Muse / Hark 网页账号与 OpenAI API / 本地 CLI 混编入群，内置并行、评审流、A2A 接力与独立会话绑定。</div>
+          <div class="placeholder-desc">${isMobile ? "移动端群聊暂支持 OpenAI API 成员自动回复，内置并行、评审流与 A2A 接力；网页账号 / 本地 CLI 成员将被跳过。" : "支持 Muse / Hark 网页账号与 OpenAI API / 本地 CLI 混编入群，内置并行、评审流、A2A 接力与独立会话绑定。"}</div>
           <div class="stage-card-actions">
             <button id="stage-create-group-btn" class="btn primary" type="button">+ 创建群聊</button>
           </div>
@@ -2830,7 +2854,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
       ? `
         <div class="group-empty-chat">
           <div class="group-empty-title">群聊已就绪</div>
-          <div class="group-empty-desc">可在下方切换「并行」「评审流」或「A2A 接力」协作模式；输入 @ 可模糊点名，网页成员将自动绑定独立专属会话。</div>
+          <div class="group-empty-desc">${isMobile ? "可在下方切换「并行」「评审流」或「A2A 接力」协作模式；输入 @ 可模糊点名。移动端暂仅 API 成员可自动回复。" : "可在下方切换「并行」「评审流」或「A2A 接力」协作模式；输入 @ 可模糊点名，网页成员将自动绑定独立专属会话。"}</div>
         </div>
       `
       : activeGroup.messages
@@ -2865,7 +2889,9 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
             const senderDisplayName = resolveGroupMessageSenderName(state, msg);
             const jumpAttrs = senderKey
               ? meta?.isExternal
-                ? `data-open-ext-agent-id="${escapeHtml(senderKey.uuid)}"`
+                ? isMobile && meta.ext?.kind === "local_cli"
+                  ? ""
+                  : `data-open-ext-agent-id="${escapeHtml(senderKey.uuid)}"`
                 : `data-jump-provider="${escapeHtml(senderKey.providerId)}" data-jump-uuid="${escapeHtml(senderKey.uuid)}"`
               : "";
             const statusPill =
@@ -2893,7 +2919,8 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
                   : "";
 
             const canSyncReply = Boolean(
-              senderKey &&
+              !isMobile &&
+                senderKey &&
                 !meta?.isExternal &&
                 msg.status !== "queued" &&
                 msg.status !== "sending" &&
@@ -2966,6 +2993,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
       <div class="group-chat-header">
         <div class="group-header-main">
           <div class="group-header-title-row">
+            ${isMobile ? `<button id="mobile-group-back-btn" class="btn mobile-group-back-btn" type="button">‹ 群聊列表</button>` : ""}
             <h2 class="group-chat-title">${escapeHtml(activeGroup.name)}</h2>
             <span class="count-badge">${activeGroup.members.length} 位成员</span>
           </div>
@@ -2978,10 +3006,14 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
                     ${cat.items
                       .map((m) => {
                         const chipAttrs = m.isExternal
-                          ? `data-open-ext-agent-id="${escapeHtml(m.key.uuid)}"`
+                          ? isMobile && m.ext?.kind === "local_cli"
+                            ? ""
+                            : `data-open-ext-agent-id="${escapeHtml(m.key.uuid)}"`
                           : `data-jump-provider="${escapeHtml(m.key.providerId)}" data-jump-uuid="${escapeHtml(m.key.uuid)}"`;
                         const chipTitle = m.isExternal
-                          ? `点击编辑「${escapeHtml(m.alias)}」直连配置`
+                          ? isMobile && m.ext?.kind === "local_cli"
+                            ? `「${escapeHtml(m.alias)}」是本地 CLI 成员，移动端暂不可用`
+                            : `点击编辑「${escapeHtml(m.alias)}」直连配置`
                           : m.hasBinding
                             ? `已绑定群专属会话 · 点击进入「${escapeHtml(m.alias)}」(${escapeHtml(cat.label)}) 页面`
                             : `点击进入「${escapeHtml(m.alias)}」(${escapeHtml(cat.label)}) 原生会话页`;
@@ -3153,27 +3185,36 @@ function render(): void {
 
   const provider = currentProvider(snapshot);
   const isMobile = isMobilePlatform(snapshot.platform);
-  const isGroupsView = !isMobile && viewMode === "groups";
+  const isGroupsView = viewMode === "groups";
   const anyGroupNeedsAuth = snapshot.groupChats.some(groupHasNeedsAuth);
 
   if (isMobile) {
+    const showMobileGroupChat =
+      isGroupsView && mobileGroupPane === "chat" && Boolean(snapshot.activeGroupId);
     root.innerHTML = `
       <div class="mobile-shell">
         <div class="mobile-tabs">
           ${snapshot.providers
             .map(
               (p) => `
-              <button class="mobile-tab ${p.id === provider.id ? "active" : ""}" data-provider="${escapeHtml(p.id)}" type="button">
+              <button class="mobile-tab ${!isGroupsView && p.id === provider.id ? "active" : ""}" data-provider="${escapeHtml(p.id)}" type="button">
                 ${renderProviderLogo(p, "mobile-tab-logo")}
                 <span>${escapeHtml(p.shortName)}</span>
               </button>
             `
             )
             .join("")}
+          <button id="mobile-group-tab-btn" class="mobile-tab ${isGroupsView ? "active" : ""}" type="button">
+            ${ICON_GROUP}
+            <span>群聊</span>
+            ${anyGroupNeedsAuth ? `<span class="warn-dot" aria-hidden="true"></span>` : ""}
+          </button>
         </div>
-        <div class="middle-column" style="width:100%;min-width:0;flex:1;border-right:none;">
-          ${renderMiddleContent(snapshot, provider)}
-        </div>
+        ${showMobileGroupChat
+          ? `<div class="mobile-group-chat-pane">${renderGroupRightStage(snapshot)}${renderModal(snapshot, provider)}</div>`
+          : `<div class="middle-column" style="width:100%;min-width:0;flex:1;border-right:none;">
+              ${isGroupsView ? renderGroupMiddleContent(snapshot, provider) : renderMiddleContent(snapshot, provider)}
+            </div>`}
       </div>
     `;
   } else {
@@ -3185,7 +3226,7 @@ function render(): void {
           </div>
           <div class="rail-divider"></div>
           <div class="rail-providers">
-            <button id="group-chat-rail-btn" class="rail-btn ${isGroupsView ? "active" : ""}" title="多账号群聊（桌面端）" type="button">
+            <button id="group-chat-rail-btn" class="rail-btn ${isGroupsView ? "active" : ""}" title="多账号群聊" type="button">
               <div class="rail-logo-box rail-group-icon">${ICON_GROUP}${anyGroupNeedsAuth ? `<span class="warn-dot" aria-hidden="true"></span>` : ""}</div>
               <span class="rail-label">群聊</span>
             </button>
@@ -3267,15 +3308,24 @@ function render(): void {
 }
 
 function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
-  document.querySelector("#group-chat-rail-btn")?.addEventListener("click", async () => {
-    if (viewMode === "groups") return;
-    if (modal.kind !== "none") {
-      await setModal({ kind: "none" });
-    }
-    viewMode = "groups";
-    const targetId = state.activeGroupId ?? state.groupChats[0]?.id ?? null;
-    await callCommand("select_group_chat", { groupId: targetId });
-  });
+  document
+    .querySelector("#group-chat-rail-btn, #mobile-group-tab-btn")
+    ?.addEventListener("click", async () => {
+      if (viewMode === "groups") {
+        if (mobileGroupPane === "chat") {
+          mobileGroupPane = "list";
+          rerenderPreservingScroll();
+        }
+        return;
+      }
+      if (modal.kind !== "none") {
+        await setModal({ kind: "none" });
+      }
+      viewMode = "groups";
+      mobileGroupPane = "list";
+      const targetId = state.activeGroupId ?? state.groupChats[0]?.id ?? null;
+      await callCommand("select_group_chat", { groupId: targetId });
+    });
 
   document.querySelectorAll<HTMLElement>("[data-provider]").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -3285,6 +3335,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         await setModal({ kind: "none" });
       }
       viewMode = "provider";
+      mobileGroupPane = "list";
       await callCommand("select_provider", { providerId: nextId });
     });
   });
@@ -3342,10 +3393,20 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     row.addEventListener("click", async () => {
       if (modal.kind !== "none") return;
       const gid = row.dataset.selectGroupId;
-      if (!gid || gid === state.activeGroupId) return;
+      if (!gid) return;
+      mobileGroupPane = "chat";
+      if (gid === state.activeGroupId) {
+        rerenderPreservingScroll();
+        return;
+      }
       forceGroupScrollBottom = true;
       await callCommand("select_group_chat", { groupId: gid });
     });
+  });
+
+  document.querySelector("#mobile-group-back-btn")?.addEventListener("click", () => {
+    mobileGroupPane = "list";
+    rerenderPreservingScroll();
   });
 
   document.querySelector("#group-knowledge-btn")?.addEventListener("click", async () => {
@@ -3505,6 +3566,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const uuid = btn.dataset.jumpUuid;
       if (!pid || !uuid) return;
       viewMode = "provider";
+      mobileGroupPane = "list";
       const alreadyWarm = state.warmAccounts.some(
         (k) => k.providerId === pid && k.uuid === uuid
       );
@@ -4862,7 +4924,10 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       }
       const hintEl = document.querySelector<HTMLElement>("#modal-group-hint");
       if (hintEl) {
-        const extCount = (state.externalAgents ?? []).length;
+        const isMobile = isMobilePlatform(state.platform);
+        const extCount = (state.externalAgents ?? []).filter(
+          (e) => !isMobile || e.kind !== "local_cli"
+        ).length;
         const eligibleCount =
           state.accounts.filter((a) => isAccountGroupEligible(state, a)).length + extCount;
         const ineligibleCount = state.accounts.length + extCount - eligibleCount;
@@ -4870,7 +4935,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           eligibleCount,
           ineligibleCount,
           modal.selectedMembers.length,
-          true
+          true,
+          isMobile
         );
       }
       const confirmBtn = document.querySelector<HTMLButtonElement>("#modal-confirm-btn");
@@ -5452,6 +5518,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           });
         } else {
           viewMode = "groups";
+          mobileGroupPane = "chat";
           saved = await callCommand("create_group_chat", {
             name: currentModal.nameDraft.trim(),
             members: currentModal.selectedMembers,

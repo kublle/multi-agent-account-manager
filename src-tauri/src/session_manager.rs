@@ -1,5 +1,4 @@
 use crate::group_transport;
-#[cfg(desktop)]
 use crate::group_transport::ResolvedMemberTransport;
 use crate::platform::{self, current_platform_name, ProxyTestResult};
 use crate::providers::{
@@ -11,7 +10,6 @@ use crate::providers::is_verified_callback_origin;
 #[cfg(desktop)]
 use crate::site_adapters::SiteAdapterConfig;
 use crate::site_adapters::{self, SiteAdaptersSnapshot};
-#[cfg(desktop)]
 use crate::storage::GroupChatMessage;
 #[cfg(any(desktop, test))]
 use crate::storage::GroupThreadBinding;
@@ -37,9 +35,7 @@ use uuid::Uuid;
 
 pub const APP_TITLE: &str = "叠号";
 const MAX_GROUP_MEMBERS: usize = 30;
-#[cfg(desktop)]
 const REVIEW_INLINE_CHAR_LIMIT: usize = 1200;
-#[cfg(desktop)]
 const REVIEW_FALLBACK_CHAR_LIMIT: usize = 4500;
 #[cfg_attr(not(desktop), allow(dead_code))]
 const AUTO_ROUTE_STICKY_MAX_USED_PCT: u8 = 85;
@@ -49,7 +45,6 @@ const AUTO_ROUTE_COOLDOWN_MS: u64 = 120_000;
 const LEFT_PANE_WIDTH: f64 = 380.0;
 #[cfg(desktop)]
 const MAX_WARM_DESKTOP_VIEWS: usize = 10;
-#[cfg(desktop)]
 const GROUP_MAX_CONCURRENT_WORKERS: usize = 6;
 #[cfg(desktop)]
 const GROUP_IDLE_RECLAIM_MS: u64 = 10 * 60 * 1000;
@@ -1730,8 +1725,8 @@ fn build_new_chat_click_js(adapter: &SiteAdapterConfig) -> String {
     .replace("__ADAPTER__", &adapter_json)
 }
 
-#[cfg(desktop)]
 #[derive(Debug, Clone)]
+#[cfg_attr(not(desktop), allow(dead_code))]
 struct GroupAttachment {
   filename: String,
   mime_type: String,
@@ -4007,11 +4002,9 @@ struct InnerState {
   prewarm_failed: HashSet<AccountKey>,
   #[cfg(desktop)]
   cookie_checked_at: HashMap<AccountKey, u64>,
-  #[cfg(desktop)]
   in_flight_group_members: HashMap<AccountKey, usize>,
-  #[cfg(desktop)]
   group_context_synced: HashMap<(String, AccountKey), (u64, u64)>,
-  #[cfg(desktop)]
+  #[cfg_attr(not(desktop), allow(dead_code))]
   group_member_locks: HashMap<AccountKey, Arc<tokio::sync::Mutex<()>>>,
   #[cfg_attr(not(desktop), allow(dead_code))]
   group_channel_last_account: HashMap<(String, ProviderId), AccountKey>,
@@ -4056,7 +4049,7 @@ pub struct SessionManager {
   download_counter: AtomicU64,
   #[cfg(desktop)]
   recent_downloads: std::sync::Mutex<HashMap<u64, PathBuf>>,
-  #[cfg(desktop)]
+  #[cfg_attr(not(desktop), allow(dead_code))]
   group_worker_semaphore: Arc<tokio::sync::Semaphore>,
   inner: Mutex<InnerState>,
 }
@@ -4088,7 +4081,6 @@ impl SessionManager {
       download_counter: AtomicU64::new(1),
       #[cfg(desktop)]
       recent_downloads: std::sync::Mutex::new(HashMap::new()),
-      #[cfg(desktop)]
       group_worker_semaphore: Arc::new(tokio::sync::Semaphore::new(GROUP_MAX_CONCURRENT_WORKERS)),
       inner: Mutex::new(InnerState {
         store_path,
@@ -4104,11 +4096,8 @@ impl SessionManager {
         prewarm_failed: HashSet::new(),
         #[cfg(desktop)]
         cookie_checked_at: HashMap::new(),
-        #[cfg(desktop)]
         in_flight_group_members: HashMap::new(),
-        #[cfg(desktop)]
         group_context_synced: HashMap::new(),
-        #[cfg(desktop)]
         group_member_locks: HashMap::new(),
         group_channel_last_account: HashMap::new(),
         account_last_assigned_ms: HashMap::new(),
@@ -9951,7 +9940,6 @@ impl SessionManager {
     (became_authenticated, needs_cookie_check)
   }
 
-  #[cfg(any(desktop, test))]
   fn resolve_member_alias_locked(locked: &InnerState, key: &AccountKey) -> Option<String> {
     if key.provider_id.is_external() {
       locked
@@ -10240,7 +10228,6 @@ impl SessionManager {
     }
   }
 
-  #[cfg(desktop)]
   fn compute_group_knowledge_fingerprint(group: &GroupChatRecord, member: &AccountKey) -> u64 {
     use std::hash::{Hash, Hasher};
 
@@ -10392,7 +10379,6 @@ impl SessionManager {
         return Err(err);
       }
 
-      #[cfg(desktop)]
       locked
         .group_context_synced
         .retain(|(gid, k), _| gid != &group_id || valid_members.contains(k));
@@ -10493,7 +10479,6 @@ impl SessionManager {
       return Err(err);
     }
 
-    #[cfg(desktop)]
     locked
       .group_context_synced
       .retain(|(gid, _), _| gid != &group_id);
@@ -10538,7 +10523,6 @@ impl SessionManager {
       return Err(err);
     }
 
-    #[cfg(desktop)]
     locked
       .group_context_synced
       .retain(|(gid, _), _| gid != &group_id);
@@ -10564,7 +10548,6 @@ impl SessionManager {
         locked.store.group_chats.insert(idx, removed);
         return Err(err);
       }
-      #[cfg(desktop)]
       locked
         .group_context_synced
         .retain(|(gid, _), _| gid != &group_id);
@@ -10683,7 +10666,6 @@ impl SessionManager {
       return Err(err);
     }
 
-    #[cfg(desktop)]
     locked
       .group_context_synced
       .retain(|(_, k), _| k != &removed_key);
@@ -10744,7 +10726,6 @@ impl SessionManager {
       locked.store.group_chats[idx].thread_bindings = prev_bindings;
       return Err(err);
     }
-    #[cfg(desktop)]
     locked
       .group_context_synced
       .remove(&(group_id, target_key));
@@ -10794,7 +10775,6 @@ impl SessionManager {
       locked.store.group_chats[idx].messages = prev;
       return Err(err);
     }
-    #[cfg(desktop)]
     locked
       .group_context_synced
       .retain(|(gid, _), _| gid != &group_id);
@@ -10834,7 +10814,6 @@ impl SessionManager {
       g.shared_context = prev_ctx;
       return Err(err);
     }
-    #[cfg(desktop)]
     locked
       .group_context_synced
       .retain(|(gid, _), _| gid != &group_id);
@@ -10962,15 +10941,12 @@ impl SessionManager {
         continue;
       }
 
-      #[cfg(desktop)]
       let in_flight = locked
         .in_flight_group_members
         .get(&key)
         .copied()
         .unwrap_or(0)
         > 0;
-      #[cfg(not(desktop))]
-      let in_flight = false;
 
       let msg_busy = group_messages.iter().any(|m| {
         m.sender.as_ref() == Some(&key)
@@ -11156,13 +11132,6 @@ impl SessionManager {
     target_members: Option<Vec<AccountKey>>,
     auto_channels: Option<Vec<String>>,
   ) -> Result<ManagerSnapshot, String> {
-    #[cfg(not(desktop))]
-    {
-      let _ = (app, group_id, content, target_members, auto_channels);
-      Err("群聊功能暂仅支持桌面端".to_string())
-    }
-
-    #[cfg(desktop)]
     {
       let trimmed = content.trim().to_string();
       if trimmed.is_empty() {
@@ -11347,7 +11316,6 @@ impl SessionManager {
     }
   }
 
-  #[cfg(desktop)]
   #[allow(clippy::too_many_arguments)]
   async fn run_group_member_turn_with_failover(
     self: &Arc<Self>,
@@ -11494,13 +11462,6 @@ impl SessionManager {
     group_id: String,
     msg_id: String,
   ) -> Result<ManagerSnapshot, String> {
-    #[cfg(not(desktop))]
-    {
-      let _ = (app, group_id, msg_id);
-      Err("群聊功能暂仅支持桌面端".to_string())
-    }
-
-    #[cfg(desktop)]
     {
       let (snap, member_key, user_msg_id, raw_content, stage_label, hop_depth, auto_ch) = {
         let mut locked = self.inner.lock().await;
@@ -11626,7 +11587,7 @@ impl SessionManager {
     #[cfg(not(desktop))]
     {
       let _ = (app, group_id, msg_id);
-      Err("群聊功能暂仅支持桌面端".to_string())
+      Err("移动端暂不支持同步网页账号成员回复（群聊自动回复暂仅 API 成员可用）".to_string())
     }
 
     #[cfg(desktop)]
@@ -11781,7 +11742,6 @@ impl SessionManager {
     serde_json::from_str::<serde_json::Value>(&raw).ok()
   }
 
-  #[cfg(desktop)]
   async fn update_group_message_state(
     &self,
     app: &AppHandle,
@@ -12090,7 +12050,6 @@ impl SessionManager {
     }
   }
 
-  #[cfg(desktop)]
   async fn resolve_member_transport_locked(
     locked: &InnerState,
     key: &AccountKey,
@@ -12111,7 +12070,6 @@ impl SessionManager {
     Ok(ResolvedMemberTransport::WebView { key: key.clone() })
   }
 
-  #[cfg(desktop)]
   fn sanitize_history_assistant_text(raw: &str) -> Option<String> {
     let mut s = raw.trim();
     if s.is_empty() {
@@ -12175,9 +12133,6 @@ impl SessionManager {
     Some(s.chars().take(240).collect())
   }
 
-  #[cfg(desktop)]
-  #[allow(clippy::too_many_arguments)]
-  #[cfg_attr(not(desktop), allow(dead_code))]
   fn sanitize_shared_context_for_prompt(raw: &str) -> String {
     let mut out_lines: Vec<String> = Vec::new();
     let mut idx = 0usize;
@@ -12311,7 +12266,6 @@ impl SessionManager {
     }
   }
 
-  #[cfg(desktop)]
   fn sanitize_shared_context_for_hark(raw: &str) -> String {
     let base = Self::sanitize_shared_context_for_prompt(raw);
     let mut out_lines: Vec<String> = Vec::new();
@@ -12341,7 +12295,6 @@ impl SessionManager {
     out_lines.join("\n").chars().take(3000).collect()
   }
 
-  #[cfg(desktop)]
   async fn build_turn_prompt_for_member(
     &self,
     group_id: &str,
@@ -12563,7 +12516,6 @@ impl SessionManager {
     Some((system_section, user_section, full_prompt, fingerprint))
   }
 
-  #[cfg(desktop)]
   #[allow(clippy::too_many_arguments)]
   async fn run_group_member_turn(
     self: &Arc<Self>,
@@ -12603,6 +12555,26 @@ impl SessionManager {
 
     match transport {
       ResolvedMemberTransport::WebView { .. } => {
+        #[cfg(not(desktop))]
+        {
+          let _ = (fallback_stage_instruction, attachment);
+          self
+            .update_group_message_state(
+              app,
+              group_id,
+              msg_id,
+              GroupReplyStatus::Error,
+              None,
+              Some(Some(
+                "移动端暂不支持网页账号成员自动回复，已跳过（群聊暂仅 API 成员可用）".to_string(),
+              )),
+              true,
+            )
+            .await;
+          None
+        }
+        #[cfg(desktop)]
+        {
         let member_lock = {
           let mut locked = self.inner.lock().await;
           *locked
@@ -12651,6 +12623,7 @@ impl SessionManager {
           Self::apply_desktop_layout_locked(app, &locked);
         }
         reply
+        }
       }
       ResolvedMemberTransport::OpenAiApi { agent }
       | ResolvedMemberTransport::LocalCli { agent } => {
@@ -12671,7 +12644,6 @@ impl SessionManager {
     }
   }
 
-  #[cfg(desktop)]
   #[allow(clippy::too_many_arguments)]
   async fn execute_external_member_turn(
     self: &Arc<Self>,
@@ -12760,10 +12732,18 @@ impl SessionManager {
         .await
       }
       ExternalAgentKind::LocalCli => {
-        group_transport::execute_local_cli_turn(agent, &full_prompt, |partial| {
-          let _ = prog_tx.send(partial);
-        })
-        .await
+        #[cfg(desktop)]
+        {
+          group_transport::execute_local_cli_turn(agent, &full_prompt, |partial| {
+            let _ = prog_tx.send(partial);
+          })
+          .await
+        }
+        #[cfg(not(desktop))]
+        {
+          let _ = &full_prompt;
+          Err("移动端不支持本地 CLI 成员，已跳过（请改用 API 成员或在桌面端使用）".to_string())
+        }
       }
     };
 
@@ -13476,7 +13456,6 @@ impl SessionManager {
       .collect()
   }
 
-  #[cfg(desktop)]
   async fn run_group_review_pipeline(
     self: Arc<Self>,
     app: AppHandle,
@@ -13618,7 +13597,6 @@ impl SessionManager {
     }
   }
 
-  #[cfg(desktop)]
   #[allow(clippy::too_many_arguments)]
   fn run_group_a2a_chain(
     self: Arc<Self>,
