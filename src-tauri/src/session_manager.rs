@@ -1357,7 +1357,7 @@ const DOM_PAINT_READY_JS: &str = r#"(() => {
   }
 })()"#;
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 const IDENTITY_PROBE_JS: &str = r#"(() => {
   try {
     const pendingHotkey = window.__maamPendingHotkey || null;
