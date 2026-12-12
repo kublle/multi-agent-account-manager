@@ -2095,7 +2095,6 @@ fn build_hark_close_expanded_js() -> String {
     .to_string()
 }
 
-#[cfg(desktop)]
 fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_text: &str) -> String {
   let adapter_json = serde_json::to_string(adapter).unwrap_or_else(|_| "{}".to_string());
   let job_json = serde_json::to_string(job_id).unwrap_or_else(|_| "\"\"".to_string());
@@ -2625,7 +2624,6 @@ fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_text: &
     .replace("__PROMPT__", &prompt_json)
 }
 
-#[cfg(desktop)]
 fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> String {
   let adapter_json = serde_json::to_string(adapter).unwrap_or_else(|_| "{}".to_string());
   let job_json = serde_json::to_string(job_id).unwrap_or_else(|_| "\"\"".to_string());
@@ -3368,7 +3366,6 @@ fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> String {
     .replace("__JOB_ID__", &job_json)
 }
 
-#[cfg(desktop)]
 fn build_group_sync_latest_js(adapter: &SiteAdapterConfig, raw_user_content: &str) -> String {
   let adapter_json = serde_json::to_string(adapter).unwrap_or_else(|_| "{}".to_string());
   let query_json = serde_json::to_string(raw_user_content).unwrap_or_else(|_| "\"\"".to_string());

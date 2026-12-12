@@ -391,7 +391,6 @@ pub fn reset_overrides(app_data_dir: &Path) -> Result<SiteAdaptersSnapshot, Stri
   Ok(get_adapters_snapshot(app_data_dir))
 }
 
-#[cfg(desktop)]
 pub const NET_HOOK_INIT_JS: &str = r#"(() => {
   try {
     if (window.__maamNet && window.__maamNet.installed) return;
