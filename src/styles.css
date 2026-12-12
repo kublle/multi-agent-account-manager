@@ -290,8 +290,8 @@ body,
 }
 
 .mobile-provider-picker {
-  flex: 0 1 38%;
-  max-width: 168px;
+  flex: 0 1 46%;
+  max-width: 210px;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -309,11 +309,13 @@ body,
   flex: 1;
   width: 100%;
   min-width: 0;
-  height: 36px;
+  /* 与右侧 API / 群聊按钮统一高度与圆角 */
+  height: 38px;
   padding: 0 28px 0 12px;
-  border-radius: 999px;
+  border-radius: 9px;
   border: 1px solid var(--border);
-  background-color: #ffffff;
+  background-color: var(--list-bg);
+  color-scheme: light;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 10px center;
@@ -2104,6 +2106,22 @@ body,
 :root[data-theme="dark"] .shortcut-status-pill {
   background: #232d42;
   color: var(--text-sub);
+}
+
+/* 顶部下拉深色模式：底色/文字/箭头跟随主题，不再白底黑字 */
+:root[data-theme="dark"] .mobile-provider-select {
+  background-color: #1c2436;
+  border-color: var(--border-strong);
+  color: var(--text-main);
+  color-scheme: dark;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  box-shadow: none;
+}
+
+:root[data-theme="dark"] .mobile-top-btn:not(.active) {
+  background: #1c2436;
+  border-color: var(--border-strong);
+  color: var(--text-main);
 }
 
 :root[data-theme="dark"] .mobile-tab.active,

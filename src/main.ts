@@ -63,42 +63,47 @@ const PLATFORM_PRESETS: Array<{ id: string; label: string; entryUrl: string }> =
   { id: "doubao", label: "豆包 Doubao", entryUrl: "https://www.doubao.com/chat/" },
   { id: "xiaodou", label: "小豆（原生）", entryUrl: "https://www.doubao.com/chat/" },
   { id: "deepseek", label: "DeepSeek", entryUrl: "https://chat.deepseek.com/" },
-  { id: "deepseek-harness", label: "DeepSeek Harness", entryUrl: "" },
+  { id: "deepseek-harness", label: "DeepSeek Harness（DSH）", entryUrl: "" },
   { id: "gemini", label: "Gemini", entryUrl: "https://gemini.google.com/" },
   { id: "claude", label: "Claude", entryUrl: "https://claude.ai/" },
   { id: "xingchen", label: "星辰超级智能体", entryUrl: "https://agent.teleai.com.cn/teleagent" },
   { id: "codex", label: "Codex", entryUrl: "https://chatgpt.com/codex" },
-  { id: "dsh", label: "DSH", entryUrl: "" },
   { id: "__custom__", label: "自定义网址", entryUrl: "" },
 ];
 
 // Muse/Hark 有额度接口、小豆走原生额度同步（quotaText 直接透传显示）；
 // 其余平台识别不了额度，卡片显示“额度未识别”，不能一直转圈，也不能写成无额度。
-const QUOTA_PROVIDER_IDS = new Set(["muse", "hark"]);
+const QUOTA_PROVIDER_IDS = new Set(["muse", "hark", "xiaodou"]);
 const quotaSyncSince = new Map<string, number>();
 const QUOTA_SYNC_TIMEOUT_MS = 30000;
 
 // 顶部 Agent 下拉：爹地点名的全部平台都必须出现，未添加的也列出（点选打开添加弹窗预选）。
 // 已添加的用 snapshot.providers 的名称；自定义保存的平台（不在预设里）追加在后面。
+// 旧 id 兼容：dsh 已合并进 DeepSeek Harness（DSH），旧账号/旧配置按合并项算。
+function canonicalProviderId(id: string): string {
+  return id === "dsh" ? "deepseek-harness" : id;
+}
+
 function topProviderOptions(snapshot: ManagerSnapshot): Array<{ id: string; label: string; added: boolean }> {
-  const byId = new Map(snapshot.providers.map((p) => [p.id as string, p]));
+  const byId = new Map(snapshot.providers.map((p) => [canonicalProviderId(p.id as string), p]));
   const options = PLATFORM_PRESETS.map((preset) => {
     const existing = byId.get(preset.id);
-    // DSH/DeepSeek Harness 后端有预设占位但没入口网址，爹地没填自部署网址前
+    // DeepSeek Harness（DSH）后端有预设占位但没入口网址，爹地没填自部署网址前
     // 不能算已添加，点选仍要打开添加弹窗填网址（已有账号的除外）。
     const added = Boolean(
       existing &&
         (existing.entryUrl ||
-          snapshot.accounts.some((a) => a.providerId === preset.id))
+          snapshot.accounts.some((a) => canonicalProviderId(a.providerId) === preset.id))
     );
     return {
       id: preset.id,
-      label: added && existing ? existing.name : `${preset.label}（未添加）`,
+      // 未添加后缀缩短为「·未加」，给下拉宽度留给平台名本身。
+      label: added && existing ? existing.name : `${preset.label}·未加`,
       added,
     };
   });
   for (const p of snapshot.providers) {
-    if (!PLATFORM_PRESETS.some((preset) => preset.id === p.id)) {
+    if (!PLATFORM_PRESETS.some((preset) => preset.id === canonicalProviderId(p.id))) {
       options.push({ id: p.id, label: p.name, added: true });
     }
   }
@@ -467,8 +472,12 @@ function findAccountPageError(
 
 function isAccountGroupEligible(state: ManagerSnapshot, acc: AccountRecord): boolean {
   // 无额度/未识别/登录态异常都不能把成员清出群聊，发送时再验。
-  const provider = state.providers.find((p) => p.id === acc.providerId);
-  return Boolean(provider && provider.enabled);
+  // 但入口为空（DSH 没填自部署网址）禁止直接入群，必须先走填网址流程；
+  // 已在群里的成员编辑时仍可见可取消（见编辑群孤儿/失效成员区）。
+  const provider = state.providers.find(
+    (p) => canonicalProviderId(p.id) === canonicalProviderId(acc.providerId)
+  );
+  return Boolean(provider && provider.enabled && provider.entryUrl);
 }
 
 function formatShortTime(ms: number): string {
@@ -1223,6 +1232,9 @@ async function setModal(next: ModalMode): Promise<void> {
   }
 }
 
+const CALL_COMMAND_TIMEOUT_MS = 15000;
+let callCommandSeq = 0;
+
 async function callCommand(
   cmd: string,
   args: Record<string, unknown> = {},
@@ -1230,6 +1242,7 @@ async function callCommand(
 ): Promise<boolean> {
   if (busy) return false;
   busy = true;
+  const seq = ++callCommandSeq;
   saveScrollPosition();
   if (optimisticTarget) {
     optimisticSwitching = optimisticTarget;
@@ -1240,12 +1253,34 @@ async function callCommand(
     restoreScrollPosition();
   }
   try {
-    snapshot = await invoke<ManagerSnapshot>(cmd, args);
+    const invokePromise = invoke<ManagerSnapshot>(cmd, args);
+    // 超时后迟到的结果：只在没有更新的命令时才应用，避免旧快照覆盖新状态；
+    // 迟到的失败吞掉，避免 unhandled rejection。
+    invokePromise.then(
+      (late) => {
+        if (seq === callCommandSeq && !busy) {
+          snapshot = late;
+          syncViewModeFromSnapshot(snapshot);
+          render();
+          restoreScrollPosition();
+        }
+      },
+      () => {}
+    );
+    snapshot = await Promise.race([
+      invokePromise,
+      new Promise<never>((_, reject) => {
+        window.setTimeout(
+          () => reject(new Error("操作超时（15 秒），界面已恢复；后台可能仍在处理，请稍后确认结果，不要重复提交")),
+          CALL_COMMAND_TIMEOUT_MS
+        );
+      }),
+    ]);
     syncViewModeFromSnapshot(snapshot);
     return true;
   } catch (err) {
     if (
-      (cmd === "add_account" && modal.kind === "add") ||
+      ((cmd === "add_account" || cmd === "upsert_custom_provider") && modal.kind === "add") ||
       (cmd === "rename_account" && modal.kind === "rename") ||
       (cmd === "clear_account_data" && modal.kind === "rename") ||
       (cmd === "import_account_cookies" && modal.kind === "rename") ||
@@ -1264,6 +1299,8 @@ async function callCommand(
   } finally {
     optimisticSwitching = null;
     busy = false;
+    // 超时/失败必须复位群聊发送态，否则发送按钮永久禁用像卡死。
+    if (cmd === "send_group_message") groupSending = false;
     render();
     restoreScrollPosition();
   }
@@ -1873,14 +1910,24 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
     const cookieInfo = currentAcc ? formatCookieExpiry(currentAcc) : null;
     const addModal = modal.kind === "add" ? modal : null;
     const platformChoice = addModal ? (addModal.platformChoice ?? addModal.providerId) : "";
+    const savedProvider = state.providers.find(
+      (prov) => canonicalProviderId(prov.id) === canonicalProviderId(platformChoice)
+    );
+    // 入口为空禁止直接添加账号：必须先填网址；已填过网址的平台不再重复要求填。
+    const needsUrlForm =
+      platformChoice === "__custom__" ||
+      (PLATFORM_PRESETS.some((preset) => preset.id === platformChoice && !preset.entryUrl) &&
+        !savedProvider?.entryUrl);
+    const isDshChoice = canonicalProviderId(platformChoice) === "deepseek-harness";
     return `
       <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
         <div class="modal-card">
           <div class="modal-title">${title}</div>
           ${creating ? `
-            ${(platformChoice === "__custom__" || PLATFORM_PRESETS.some((preset) => preset.id === platformChoice && !preset.entryUrl)) ? `
+            ${needsUrlForm ? `
+              ${isDshChoice ? `<div class="modal-hint">DeepSeek Harness（DSH）没有官方托管入口：先在电脑上跑 dsh web，再用隧道（如 Cloudflare Tunnel / frp）把本地服务映射成 https 地址填到这里；不要把 dsh web 直接裸奔公网。</div>` : ""}
               <label class="modal-desc" for="modal-custom-name-input">平台名称</label>
-              <input id="modal-custom-name-input" class="modal-input" maxlength="40" placeholder="例如 DSH / WorkBuddy / 我的 Agent" value="${escapeHtml(addModal?.customNameDraft ?? "")}" ${saving ? "disabled" : ""} />
+              <input id="modal-custom-name-input" class="modal-input" maxlength="40" placeholder="例如 DeepSeek Harness（DSH）/ 我的 Agent" value="${escapeHtml(addModal?.customNameDraft ?? "")}" ${saving ? "disabled" : ""} />
               <label class="modal-desc" for="modal-custom-url-input">Agent 网址（https）</label>
               <input id="modal-custom-url-input" class="modal-input" maxlength="512" placeholder="https://example.com/chat" value="${escapeHtml(addModal?.customUrlDraft ?? "")}" autocomplete="off" spellcheck="false" ${saving ? "disabled" : ""} />
             ` : ""}
@@ -2039,7 +2086,41 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
       .filter(Boolean)
       .join("");
 
-    const pickerContent = `${providerGroupsHtml}${externalGroupHtml}`;
+    // 孤儿/失效成员：账号已删除、平台未知、入口为空或移动端隐藏的 CLI，
+    // 编辑群时必须可见且可取消，不能藏起来导致成员莫名留在群里。
+    const visibleMemberKeys = new Set<string>();
+    for (const acc of state.accounts) {
+      const prov = state.providers.find((prov) => prov.id === acc.providerId && prov.enabled);
+      if (prov && (isAccountGroupEligible(state, acc) || gModal.selectedMembers.some((m) => m.providerId === acc.providerId && m.uuid === acc.uuid))) {
+        visibleMemberKeys.add(`${acc.providerId}:${acc.uuid}`);
+      }
+    }
+    for (const ext of extAgents) {
+      visibleMemberKeys.add(`${ext.kind === "openai_api" ? "api" : "cli"}:${ext.id}`);
+    }
+    const orphanMembers = gModal.selectedMembers.filter(
+      (m) => !visibleMemberKeys.has(`${m.providerId}:${m.uuid}`)
+    );
+    const orphanHtml = orphanMembers.length === 0 ? "" : `
+      <div class="group-picker-section">
+        <div class="group-picker-provider"><span>失效成员（账号已删除/平台未知）</span><span class="group-provider-tag">点选取消</span></div>
+        <div class="group-member-list">
+          ${orphanMembers.map((m) => {
+            const acc = state.accounts.find((a) => a.providerId === m.providerId && a.uuid === m.uuid);
+            const label = acc?.alias ?? `${m.providerId} · ${m.uuid.slice(0, 8)}`;
+            return `
+              <button class="group-member-option selected" data-toggle-group-member="1" data-member-provider="${escapeHtml(m.providerId)}" data-member-uuid="${escapeHtml(m.uuid)}" type="button" ${saving ? "disabled" : ""}>
+                <span class="group-check-box">✓</span>
+                <span class="group-option-meta">
+                  <span class="group-option-name">${escapeHtml(label)}</span>
+                  <span class="group-option-sub">已失效，点选可移出群聊</span>
+                </span>
+              </button>`;
+          }).join("")}
+        </div>
+      </div>`;
+
+    const pickerContent = `${providerGroupsHtml}${externalGroupHtml}${orphanHtml}`;
     const hintText = formatGroupPickerHint(
       eligibleCount,
       ineligibleCount,
@@ -3555,7 +3636,6 @@ function render(): void {
       <div class="mobile-shell">
         <div class="mobile-tabs">
           <label class="mobile-provider-picker">
-            <span class="mobile-provider-picker-label">Agent</span>
             <select id="mobile-provider-select" class="mobile-provider-select" aria-label="选择 Agent 平台">
               ${topProviderOptions(snapshot)
                 .map(
@@ -3702,8 +3782,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       // 预设占位（DSH/DeepSeek Harness 没填网址）不算已添加，点选打开添加弹窗。
       const isAdded = state.providers.some(
         (p) =>
-          p.id === nextId &&
-          (p.entryUrl || state.accounts.some((a) => a.providerId === nextId))
+          canonicalProviderId(p.id) === canonicalProviderId(nextId) &&
+          (p.entryUrl ||
+            state.accounts.some((a) => canonicalProviderId(a.providerId) === canonicalProviderId(nextId)))
       );
       if (!isAdded) {
         // 未添加的平台（星辰/DSH/WorkBuddy/DeepSeek Harness/自定义网址等）：打开添加弹窗并预选该平台
@@ -4889,11 +4970,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
 
   const openAddModal = async () => {
-    const preset = PLATFORM_PRESETS.find((p) => p.id === provider.id);
+    const choiceId = canonicalProviderId(provider.id);
+    const preset = PLATFORM_PRESETS.find((p) => p.id === choiceId);
     await setModal({
       kind: "add",
-      providerId: provider.id,
-      platformChoice: provider.id,
+      providerId: choiceId as ProviderId,
+      platformChoice: choiceId,
       customNameDraft: preset && !preset.entryUrl ? preset.label : "",
       customUrlDraft: "",
       draft: "",
@@ -5914,7 +5996,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         if (currentModal.kind === "add") {
           const choice = currentModal.platformChoice ?? currentModal.providerId;
           const preset = PLATFORM_PRESETS.find((preset) => preset.id === choice);
-          const needsCustom = choice === "__custom__" || (preset !== undefined && !preset.entryUrl);
+          const savedEntry = state.providers.find(
+            (prov) => canonicalProviderId(prov.id) === canonicalProviderId(choice)
+          )?.entryUrl;
+          // 入口为空禁止直接添加账号，必须走填网址流程；已填过则直接加账号。
+          const needsCustom =
+            choice === "__custom__" || (preset !== undefined && !preset.entryUrl && !savedEntry);
           if (needsCustom) {
             const customName = (currentModal.customNameDraft ?? "").trim();
             const customUrl = (currentModal.customUrlDraft ?? "").trim();
@@ -5925,9 +6012,30 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
               render();
               return;
             }
+            if (canonicalProviderId(choice) === "deepseek-harness" && !customUrl.startsWith("https://")) {
+              currentModal.error = "DSH 请填隧道映射的 https 地址，不要把 dsh web 裸奔公网";
+              saved = false;
+              currentModal.saving = false;
+              render();
+              return;
+            }
             const slug = choice === "__custom__"
               ? customName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || `agent-${Date.now().toString(36)}`
-              : choice;
+              : canonicalProviderId(choice);
+            // slug 冲突禁止覆盖内置/预设平台，提示换名（DSH 自部署同 id 补入口除外）。
+            const reservedSlugs = new Set([
+              ...PLATFORM_PRESETS.filter((preset) => preset.entryUrl).map((preset) => preset.id),
+              "api",
+              "cli",
+              "generic",
+            ]);
+            if (choice === "__custom__" && reservedSlugs.has(slug)) {
+              currentModal.error = `平台名称「${customName}」与内置平台冲突，不能覆盖预设，请换一个名称`;
+              saved = false;
+              currentModal.saving = false;
+              render();
+              return;
+            }
             const okCustom = await callCommand("upsert_custom_provider", {
               id: slug,
               name: customName,

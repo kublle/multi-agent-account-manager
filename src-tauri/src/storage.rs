@@ -1,4 +1,6 @@
-use crate::providers::{preset_provider_specs, CustomProviderRecord, ProviderId};
+use crate::providers::{
+  canonical_provider_id, is_reserved_provider_slug, CustomProviderRecord, ProviderId,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
@@ -408,6 +410,8 @@ fn migrate_from_value(root: Value) -> Result<(AccountsStoreFile, bool), String> 
 
   // 自定义平台必须原样保留：以前这里把 customProviders 丢弃，
   // 重启后自定义/预设平台账号全部消失，群成员随之被清（真机已复现）。
+  // 自定义平台逐字段容错：单个字段类型坏了只丢该字段，不整条/整文件失败；
+  // id 统一小写并归一旧别名（dsh -> deepseek-harness）。
   let mut custom_providers: Vec<CustomProviderRecord> = Vec::new();
   if let Some(arr) = obj
     .get("customProviders")
@@ -415,46 +419,110 @@ fn migrate_from_value(root: Value) -> Result<(AccountsStoreFile, bool), String> 
     .and_then(|v| v.as_array())
   {
     for item in arr {
-      match serde_json::from_value::<CustomProviderRecord>(item.clone()) {
-        Ok(rec) if ProviderId::parse(&rec.id).is_some()
-          && !custom_providers.iter().any(|r| r.id == rec.id) =>
-        {
-          custom_providers.push(rec);
-        }
-        _ => dirty = true,
+      let Some(item_obj) = item.as_object() else {
+        dirty = true;
+        continue;
+      };
+      let raw_id = item_obj
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+      let id = canonical_provider_id(&raw_id);
+      if id != raw_id {
+        dirty = true;
       }
+      if ProviderId::parse(&id).is_none()
+        || custom_providers.iter().any(|r| r.id == id)
+        || is_reserved_provider_slug(&id)
+      {
+        // id 非法/重复，或与内置/有入口预设冲突（禁止覆盖预设）：跳过该条。
+        dirty = true;
+        continue;
+      }
+      let str_field = |keys: &[&str]| -> String {
+        keys.iter()
+          .find_map(|k| item_obj.get(*k).and_then(|v| v.as_str()))
+          .map(|v| v.trim().to_string())
+          .unwrap_or_default()
+      };
+      let opt_field = |keys: &[&str]| -> Option<String> {
+        let v = str_field(keys);
+        if v.is_empty() { None } else { Some(v) }
+      };
+      let name = {
+        let n = str_field(&["name"]);
+        if n.is_empty() { id.clone() } else { n }
+      };
+      let allowed_hosts = item_obj
+        .get("allowedHosts")
+        .or_else(|| item_obj.get("allowed_hosts"))
+        .and_then(|v| v.as_array())
+        .map(|hosts| {
+          hosts
+            .iter()
+            .filter_map(|h| h.as_str())
+            .map(|h| h.trim().to_ascii_lowercase())
+            .filter(|h| !h.is_empty())
+            .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+      custom_providers.push(CustomProviderRecord {
+        id,
+        name,
+        entry_url: str_field(&["entryUrl", "entry_url"]),
+        homepage_url: str_field(&["homepageUrl", "homepage_url"]),
+        allowed_hosts,
+        quota_url: opt_field(&["quotaUrl", "quota_url"]),
+        quota_json_path: opt_field(&["quotaJsonPath", "quota_json_path"]),
+        created_at_ms: item_obj
+          .get("createdAtMs")
+          .or_else(|| item_obj.get("created_at_ms"))
+          .and_then(|v| v.as_u64())
+          .unwrap_or(0),
+      });
     }
   }
-  let known_provider_ids: HashSet<String> = preset_provider_specs()
-    .into_iter()
-    .map(|spec| spec.info.id.as_str().to_string())
-    .chain(custom_providers.iter().map(|r| r.id.clone()))
-    .collect();
 
   let mut accounts = Vec::new();
 
   if let Some(arr) = obj.get("accounts").and_then(|v| v.as_array()) {
     for item in arr {
-      let item_obj = item
-        .as_object()
-        .ok_or_else(|| "账号条目格式错误".to_string())?;
-      let raw_uuid = item_obj
+      // 账号逐条容错：一条坏了只跳过该条，绝不整文件 Err 把全部账号打回默认。
+      let Some(item_obj) = item.as_object() else {
+        dirty = true;
+        continue;
+      };
+      let Some(uuid) = item_obj
         .get("uuid")
         .or_else(|| item_obj.get("id"))
         .and_then(|v| v.as_str())
-        .ok_or_else(|| "账号缺少 UUID".to_string())?;
-      let uuid = normalize_uuid(raw_uuid).ok_or_else(|| "账号 UUID 非法".to_string())?;
-      let provider_id = match item_obj.get("providerId").or_else(|| item_obj.get("provider_id")) {
-        Some(v) => {
-          let s = v.as_str().ok_or_else(|| "providerId 非法".to_string())?;
-          ProviderId::parse(s).ok_or_else(|| format!("未知服务标识: {s}"))?
-        }
-        None if is_legacy => ProviderId::muse(),
-        None => return Err("新版配置账号缺少 providerId".to_string()),
+        .and_then(normalize_uuid)
+      else {
+        dirty = true;
+        continue;
       };
-      // 只丢弃真正未知平台的账号；预设平台（WorkBuddy/小豆等）与
-      // 自定义平台账号必须保留，否则重启后账号消失、群成员被清。
-      if !provider_id.is_builtin() && !known_provider_ids.contains(provider_id.as_str()) {
+      let provider_id = match item_obj.get("providerId").or_else(|| item_obj.get("provider_id")) {
+        Some(v) => match v.as_str().and_then(ProviderId::parse) {
+          Some(pid) => pid,
+          None => {
+            dirty = true;
+            continue;
+          }
+        },
+        None if is_legacy => ProviderId::muse(),
+        None => {
+          dirty = true;
+          continue;
+        }
+      };
+      // 未知平台账号也保留不删：平台配置可能只是暂时缺失/被误删，
+      // 删账号是不可逆的；保留记录等平台恢复或爹地手动处理。
+      if accounts
+        .iter()
+        .any(|a: &AccountRecord| a.provider_id == provider_id && a.uuid == uuid)
+      {
         dirty = true;
         continue;
       }
@@ -564,11 +632,7 @@ fn migrate_from_value(root: Value) -> Result<(AccountsStoreFile, bool), String> 
     .or_else(|| obj.get("lastOpened"))
     .or_else(|| obj.get("last_opened"))
     .filter(|v| !v.is_null());
-  let last_committed = last_committed_raw
-    .and_then(parse_key_or_legacy_muse)
-    .filter(|k| {
-      k.provider_id.is_builtin() || known_provider_ids.contains(k.provider_id.as_str())
-    });
+  let last_committed = last_committed_raw.and_then(parse_key_or_legacy_muse);
   if last_committed_raw.is_some() && last_committed.is_none() {
     dirty = true;
   }
@@ -580,9 +644,7 @@ fn migrate_from_value(root: Value) -> Result<(AccountsStoreFile, bool), String> 
     .and_then(|v| v.as_array())
   {
     for v in arr {
-      if let Some(key) = parse_key_or_legacy_muse(v).filter(|k| {
-        k.provider_id.is_builtin() || known_provider_ids.contains(k.provider_id.as_str())
-      }) {
+      if let Some(key) = parse_key_or_legacy_muse(v) {
         if !pending_cleanup.contains(&key) {
           pending_cleanup.push(key);
         }
@@ -1117,31 +1179,90 @@ fn migrate_from_value(root: Value) -> Result<(AccountsStoreFile, bool), String> 
   ))
 }
 
+fn sync_parent_dir(path: &Path) {
+  // 目录 fsync：rename 本身也要落盘，断电/被杀后不回退到旧文件或丢文件。
+  #[cfg(unix)]
+  if let Some(parent) = path.parent() {
+    if let Ok(dir) = File::open(parent) {
+      let _ = dir.sync_all();
+    }
+  }
+}
+
+fn write_file_synced(tmp_path: &Path, bytes: &[u8]) -> Result<(), String> {
+  let mut file = File::create(tmp_path).map_err(|e| format!("创建临时配置文件失败: {e}"))?;
+  file
+    .write_all(bytes)
+    .map_err(|e| format!("写入临时配置文件失败: {e}"))?;
+  file
+    .sync_all()
+    .map_err(|e| format!("同步临时配置文件失败: {e}"))
+}
+
 pub fn save_store_atomic(path: &Path, store: &AccountsStoreFile) -> Result<(), String> {
   if let Some(parent) = path.parent() {
     fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败: {e}"))?;
   }
   let bytes = serde_json::to_vec_pretty(store).map_err(|e| format!("序列化配置失败: {e}"))?;
-  let tmp_name = format!(
-    ".accounts.json.tmp.{}",
-    Uuid::new_v4().simple()
-  );
-  let tmp_path = path.with_file_name(tmp_name);
+  let tmp_path = path.with_file_name(format!(".accounts.json.tmp.{}", Uuid::new_v4().simple()));
+  write_file_synced(&tmp_path, &bytes)?;
 
-  {
-    let mut file = File::create(&tmp_path).map_err(|e| format!("创建临时配置文件失败: {e}"))?;
-    file
-      .write_all(&bytes)
-      .map_err(|e| format!("写入临时配置文件失败: {e}"))?;
-    file
-      .sync_all()
-      .map_err(|e| format!("同步临时配置文件失败: {e}"))?;
+  // .bak 轮换：覆盖前把上一版完整留一份 accounts.json.bak，
+  // 新版写坏/被杀时还能人工找回上一版。
+  if path.exists() {
+    if let Ok(prev) = fs::read(path) {
+      let bak_path = path.with_file_name(format!(
+        "{}.bak",
+        path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "accounts.json".to_string())
+      ));
+      let bak_tmp = path.with_file_name(format!(".accounts.json.bak.tmp.{}", Uuid::new_v4().simple()));
+      if write_file_synced(&bak_tmp, &prev).is_ok() {
+        if fs::rename(&bak_tmp, &bak_path).is_err() {
+          let _ = fs::remove_file(&bak_tmp);
+        }
+      } else {
+        let _ = fs::remove_file(&bak_tmp);
+      }
+    }
   }
 
   fs::rename(&tmp_path, path).map_err(|e| {
     let _ = fs::remove_file(&tmp_path);
     format!("原子替换 accounts.json 失败: {e}")
-  })
+  })?;
+  sync_parent_dir(path);
+  Ok(())
+}
+
+/// 损坏配置隔离备份：原文件改名为 accounts.json.corrupt-<ts>（已存在则加序号，
+/// 绝不覆盖已有备份），之后才回退默认配置，避免下一次保存把损坏原文件冲掉。
+fn isolate_corrupt_store(path: &Path) -> Option<String> {
+  let file_name = path
+    .file_name()
+    .map(|n| n.to_string_lossy().to_string())
+    .unwrap_or_else(|| "accounts.json".to_string());
+  for seq in 0..100u32 {
+    let suffix = if seq == 0 {
+      format!("{file_name}.corrupt-{}", now_ms())
+    } else {
+      format!("{file_name}.corrupt-{}-{seq}", now_ms())
+    };
+    let backup = path.with_file_name(&suffix);
+    if backup.exists() {
+      continue;
+    }
+    if fs::rename(path, &backup).is_ok() {
+      sync_parent_dir(path);
+      return Some(suffix);
+    }
+    // 改名失败（如权限）退而复制一份，至少留底。
+    if fs::copy(path, &backup).is_ok() {
+      sync_parent_dir(path);
+      return Some(suffix);
+    }
+    return None;
+  }
+  None
 }
 
 pub fn load_or_migrate_store(path: &Path) -> LoadedAccountsStore {
@@ -1156,10 +1277,14 @@ pub fn load_or_migrate_store(path: &Path) -> LoadedAccountsStore {
   let raw = match fs::read_to_string(path) {
     Ok(content) => content,
     Err(err) => {
+      let backup = isolate_corrupt_store(path);
       return LoadedAccountsStore {
         store: AccountsStoreFile::default(),
         conflicts: Vec::new(),
-        startup_notice: Some(format!("读取 accounts.json 失败，已回退管理页: {err}")),
+        startup_notice: Some(match backup {
+          Some(name) => format!("读取 accounts.json 失败（{err}），原文件已隔离备份为 {name}，已回退管理页"),
+          None => format!("读取 accounts.json 失败，已回退管理页: {err}"),
+        }),
       };
     }
   };
@@ -1167,10 +1292,14 @@ pub fn load_or_migrate_store(path: &Path) -> LoadedAccountsStore {
   let parsed: Value = match serde_json::from_str(&raw) {
     Ok(v) => v,
     Err(_) => {
+      let backup = isolate_corrupt_store(path);
       return LoadedAccountsStore {
         store: AccountsStoreFile::default(),
         conflicts: Vec::new(),
-        startup_notice: Some("本地 accounts.json 配置损坏，已回退管理页".to_string()),
+        startup_notice: Some(match backup {
+          Some(name) => format!("本地 accounts.json 配置损坏，原文件已隔离备份为 {name}，已回退管理页"),
+          None => "本地 accounts.json 配置损坏，已回退管理页".to_string(),
+        }),
       };
     }
   };
@@ -1178,10 +1307,14 @@ pub fn load_or_migrate_store(path: &Path) -> LoadedAccountsStore {
   let (mut store, migrated) = match migrate_from_value(parsed) {
     Ok(res) => res,
     Err(reason) => {
+      let backup = isolate_corrupt_store(path);
       return LoadedAccountsStore {
         store: AccountsStoreFile::default(),
         conflicts: Vec::new(),
-        startup_notice: Some(format!("解析 accounts.json 失败（{reason}），已回退管理页")),
+        startup_notice: Some(match backup {
+          Some(name) => format!("解析 accounts.json 失败（{reason}），原文件已隔离备份为 {name}，已回退管理页"),
+          None => format!("解析 accounts.json 失败（{reason}），已回退管理页"),
+        }),
       };
     }
   };
@@ -1300,10 +1433,11 @@ mod tests {
     });
 
     let (store, _dirty) = migrate_from_value(raw).expect("custom provider store should migrate cleanly");
-    // 自定义平台与账号重启后必须保留；真正未知平台的孤儿账号才丢弃。
+    // 自定义平台与账号重启后必须保留；未知平台账号也保留不删（等平台恢复）。
     assert_eq!(store.custom_providers.len(), 1);
     assert!(store.last_committed.is_some());
-    assert_eq!(store.accounts.len(), 2);
+    assert_eq!(store.accounts.len(), 3);
+    assert_eq!(store.accounts[2].alias, "orphan");
     assert_eq!(store.accounts[0].alias, "m1");
     assert_eq!(store.accounts[1].alias, "gemini1");
     assert!(!store.settings.minimize_to_tray);
@@ -1546,6 +1680,66 @@ mod tests {
     assert!(!migrated_auto.settings.minimize_to_tray);
     assert!(migrated_auto.settings.auto_approve);
   }
+  #[test]
+  fn migrate_skips_bad_accounts_and_tolerates_custom_fields() {
+    let raw = json!({
+      "version": 2,
+      "customProviders": [
+        {"id": "DSH", "name": 123, "entryUrl": "https://dsh.example.com/", "allowedHosts": ["Example.COM", 42, ""]},
+        {"id": "chatgpt", "name": "hijack", "entryUrl": "https://evil.example.com/"},
+        {"id": "My-Agent", "entryUrl": 999, "quotaUrl": "https://q.example.com"}
+      ],
+      "accounts": [
+        {"providerId": "muse", "uuid": "not-a-uuid", "alias": "bad"},
+        {"providerId": "muse", "alias": "no-uuid"},
+        "garbage",
+        {"providerId": 123, "uuid": "00000000-0000-4000-8000-000000000071", "alias": "bad-provider"},
+        {"providerId": "unknown-plat", "uuid": "00000000-0000-4000-8000-000000000072", "alias": "keep-me"},
+        {"providerId": "dsh", "uuid": "00000000-0000-4000-8000-000000000073", "alias": "dsh-old"}
+      ]
+    });
+    let (store, _) = migrate_from_value(raw).expect("per-item tolerance");
+    // 坏账号逐条跳过，未知平台保留，dsh 归一合并项。
+    assert_eq!(store.accounts.len(), 2);
+    assert_eq!(store.accounts[0].provider_id.as_str(), "unknown-plat");
+    assert_eq!(store.accounts[1].provider_id.as_str(), "deepseek-harness");
+    // 自定义逐字段容错 + id 小写；chatgpt 冲突记录被拒（禁止覆盖预设）。
+    assert_eq!(store.custom_providers.len(), 2);
+    assert_eq!(store.custom_providers[0].id, "deepseek-harness");
+    assert_eq!(store.custom_providers[0].allowed_hosts, vec!["example.com".to_string()]);
+    assert_eq!(store.custom_providers[1].id, "my-agent");
+    assert_eq!(store.custom_providers[1].entry_url, "");
+    assert_eq!(store.custom_providers[1].quota_url.as_deref(), Some("https://q.example.com"));
+  }
+
+  #[test]
+  fn corrupt_store_is_isolated_and_save_rotates_bak() {
+    use super::{load_or_migrate_store, save_store_atomic, AccountsStoreFile};
+    let dir = std::env::temp_dir().join(format!("maam-storage-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let path = dir.join("accounts.json");
+    std::fs::write(&path, "{ broken json").expect("write corrupt");
+    let loaded = load_or_migrate_store(&path);
+    assert!(loaded.startup_notice.as_deref().unwrap_or("").contains("corrupt-"));
+    assert!(!path.exists(), "损坏原文件应被隔离改名");
+    let backups: Vec<_> = std::fs::read_dir(&dir)
+      .unwrap()
+      .filter_map(|e| e.ok())
+      .filter(|e| e.file_name().to_string_lossy().contains(".corrupt-"))
+      .collect();
+    assert_eq!(backups.len(), 1);
+    assert_eq!(std::fs::read_to_string(backups[0].path()).unwrap(), "{ broken json");
+
+    // 保存轮换 .bak：第二版保存后 .bak 是第一版内容。
+    let mut store = AccountsStoreFile::default();
+    save_store_atomic(&path, &store).expect("save v1");
+    let v1 = std::fs::read_to_string(&path).unwrap();
+    store.settings.auto_approve = true;
+    save_store_atomic(&path, &store).expect("save v2");
+    assert_eq!(std::fs::read_to_string(dir.join("accounts.json.bak")).unwrap(), v1);
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
   #[test]
   fn preset_platform_accounts_and_members_survive_restart() {
     // 真机复现：WorkBuddy/小豆账号重启后消失、群成员从 3 位变 1 位。

@@ -5,8 +5,6 @@ use crate::providers::{
   all_provider_infos, classify_top_level_url, resolve_provider, set_custom_providers,
   CustomProviderRecord, NavigationDecision, ProviderId, ProviderInfo, ProviderSpec,
 };
-#[cfg(desktop)]
-use crate::providers::is_verified_callback_origin;
 use crate::site_adapters::SiteAdapterConfig;
 use crate::site_adapters::{self, SiteAdaptersSnapshot};
 use crate::storage::GroupChatMessage;
@@ -56,6 +54,92 @@ const MAX_WARM_DESKTOP_VIEWS: usize = 10;
 const GROUP_MAX_CONCURRENT_WORKERS: usize = 2;
 #[cfg(desktop)]
 const GROUP_MAX_CONCURRENT_WORKERS: usize = 6;
+/// 群聊单轮轮询总 deadline（秒）：从开始发送/轮询起算，eval 耗时计入，
+/// 不再按轮询次数估算，避免 eval 变慢时总时长失控卡死。
+const GROUP_POLL_DEADLINE_SECS: u64 = 180;
+/// 成员锁 + 工作信号量的排队总上限（秒）：超时消息落 Error 并释放，
+/// 绝不让 Queued/Sending 消息无限等锁。
+const GROUP_QUEUE_ACQUIRE_TIMEOUT_SECS: u64 = 180;
+
+/// 占位额度文案判定（模式匹配）：这类文案只是"还没识别到"，绝不能覆盖
+/// 已同步到的真实 quota_text / quota_percent / quota_detail。
+fn is_placeholder_quota_text(t: &str) -> bool {
+  let t = t.trim();
+  t.contains("额度未识别")
+    || t.contains("同步中")
+    || t.contains("正在同步额度")
+    || t.contains("额度同步超时")
+    || t.contains("同步超时")
+    || t.contains("无额度数据")
+    || t == "额度充足"
+}
+
+/// 把额度字段写入账号记录，占位文案不覆盖已有真实值。返回是否变更。
+fn apply_quota_fields(
+  acc: &mut AccountRecord,
+  quota_text_opt: Option<String>,
+  quota_pct_opt: Option<u8>,
+  quota_detail_opt: Option<QuotaDetail>,
+) -> bool {
+  let mut changed = false;
+  let placeholder = quota_text_opt
+    .as_deref()
+    .is_some_and(is_placeholder_quota_text);
+  if let Some(detail) = quota_detail_opt {
+    // 占位文案伴随的 detail 不覆盖已有真实 detail
+    if !(placeholder && acc.quota_detail.is_some()) && acc.quota_detail.as_ref() != Some(&detail) {
+      acc.quota_detail = Some(detail);
+      changed = true;
+    }
+  }
+  if let Some(qt) = quota_text_opt {
+    let cleaned = qt.trim();
+    if !cleaned.is_empty() && cleaned.len() <= 60 {
+      let has_real_existing = acc
+        .quota_text
+        .as_deref()
+        .is_some_and(|e| !is_placeholder_quota_text(e))
+        || acc.quota_percent.is_some()
+        || acc.quota_detail.is_some();
+      if placeholder && has_real_existing {
+        // 占位文案：text/percent 一律不动，保住真实额度
+      } else if acc.quota_text.as_deref() != Some(cleaned) || acc.quota_percent != quota_pct_opt {
+        acc.quota_text = Some(cleaned.to_string());
+        // 占位文案本身不携带 percent 时不清空已有 percent
+        if !placeholder || quota_pct_opt.is_some() {
+          acc.quota_percent = quota_pct_opt;
+        }
+        changed = true;
+      }
+    }
+  }
+  changed
+}
+
+/// 队长悬空清理：队长不在成员列表里就清掉，避免队长模式指向已移除成员。
+fn prune_dangling_captain(group: &mut GroupChatRecord) {
+  if let Some(cap) = &group.captain {
+    if !group.members.contains(cap) {
+      group.captain = None;
+    }
+  }
+}
+
+/// callback_origins 只取 origin 比较：配置里可能带路径
+/// （如 https://chatgpt.com/codex），直接与 origin 字符串比对永远不命中。
+#[cfg_attr(not(desktop), allow(dead_code))]
+fn callback_origin_matches(spec: &ProviderSpec, url: &Url) -> bool {
+  if url.scheme() != "https" {
+    return false;
+  }
+  let origin = url.origin().ascii_serialization();
+  spec.info.callback_origins.iter().any(|allowed| {
+    Url::parse(allowed.trim())
+      .map(|u| u.origin().ascii_serialization())
+      .unwrap_or_else(|_| allowed.trim().trim_end_matches('/').to_string())
+      .eq_ignore_ascii_case(&origin)
+  })
+}
 #[cfg(desktop)]
 const GROUP_IDLE_RECLAIM_MS: u64 = 10 * 60 * 1000;
 #[cfg(desktop)]
@@ -2768,7 +2852,7 @@ fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> String {
     };
 
     if (window.__maamAutoApprove === true && typeof window.__maamScanAutoApprove === 'function') {
-      if (window.__maamScanAutoApprove()) {
+      if (window.__maamScanAutoApprove() && (Date.now() - job.startedAt) < 120000) {
         return JSON.stringify({ state: 'streaming', text: job.lastText || '' });
       }
     }
@@ -3372,13 +3456,42 @@ fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> String {
     }
     const isGenerating = domGenerating || netGenerating;
 
-    if (candidateText && candidateText !== job.lastText) {
-      job.lastText = candidateText;
-      job.lastChangedAt = now;
+    // 稳定判定先归一化：剔除计时/状态行（"思考了 12 秒"、"12s"、"思考中…"等），
+    // 否则计时行每秒变化会让 stableMs 永远清零、轮询永不落定。
+    const normalizeForStable = (t) => String(t || '')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l
+        && !/^(?:已用时|用时|耗时|elapsed|thinking for|thought for|思考了|思考用时|生成用时)[^\n]{0,24}$/i.test(l)
+        && !/^\d+(?:\.\d+)?\s*(?:s|秒|ms|毫秒|min|分钟)$/i.test(l)
+        && !/^(?:正在思考|思考中|正在生成|生成中|正在搜索|搜索中|正在回复|回复中|正在处理|处理中|加载中|thinking|generating|searching|loading|working)[….\s]*$/i.test(l)
+        && !/^\d{1,2}:\d{2}(?::\d{2})?$/.test(l))
+      .join('\n')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (candidateText) {
+      const candNorm = normalizeForStable(candidateText);
+      if (candidateText !== job.lastText) {
+        job.lastText = candidateText;
+      }
+      if (candNorm !== (job.lastNorm || '')) {
+        job.lastNorm = candNorm;
+        job.lastChangedAt = now;
+      }
     }
 
     const stableMs = now - (job.lastChangedAt || job.startedAt);
     const elapsedMs = now - job.startedAt;
+
+    // 绝对上限：轮询满 120 秒必须落定——有正文按 done 落定，无正文按 error，
+    // 不受"仍在生成/计时行变化"影响，杜绝无限轮询。
+    if (elapsedMs >= 120000) {
+      cleanupJob();
+      if (job.lastText && normalizeForStable(job.lastText)) {
+        return JSON.stringify({ state: 'done', text: job.lastText });
+      }
+      return JSON.stringify({ state: 'error', text: '', error: '等待回复超时（120 秒内未检测到回复正文），可前往该账号页面查看或手动重试' });
+    }
     const recentDomMut = Boolean(job.lastDomMutAt && (now - job.lastDomMutAt) < (isAsyncAgent ? 2500 : 1200));
     const effectiveGenerating = isGenerating || recentDomMut;
 
@@ -4074,6 +4187,12 @@ fn evaluate_account_quota(acc: &AccountRecord) -> AccountQuotaEval {
     tier: 3,
     effective_used_pct: 50,
   }
+}
+
+/// 群聊成员执行槽位：成员锁（同成员不并发，含小豆/API/CLI）+ 工作信号量。
+struct GroupMemberSlot {
+  _member_guard: tokio::sync::OwnedMutexGuard<()>,
+  _permit: tokio::sync::OwnedSemaphorePermit,
 }
 
 struct InnerState {
@@ -5773,6 +5892,7 @@ impl SessionManager {
         group
           .thread_bindings
           .retain(|tb| !(tb.member.provider_id == provider_id && tb.member.uuid == uuid));
+        prune_dangling_captain(group);
       }
       #[cfg(desktop)]
       locked
@@ -6383,11 +6503,14 @@ impl SessionManager {
           .into_iter()
           .map(|u| u.to_string())
           .collect::<Vec<_>>();
-        if let Ok(list) = platform::mobile::export_profile_cookies(
-          app,
-          &acc.uuid,
-          spec.allowed_hosts.clone(),
-          urls,
+        if let Ok(Ok(list)) = tokio::time::timeout(
+          std::time::Duration::from_secs(35),
+          platform::mobile::export_profile_cookies(
+            app,
+            &acc.uuid,
+            spec.allowed_hosts.clone(),
+            urls,
+          ),
         )
         .await
         {
@@ -6551,6 +6674,7 @@ impl SessionManager {
         grp.members.retain(&member_valid);
         grp.member_roles.retain(|r| member_valid(&r.member));
         grp.thread_bindings.retain(|tb| member_valid(&tb.member));
+        prune_dangling_captain(&mut grp);
         if let Some(existing) = locked.store.group_chats.iter_mut().find(|g| g.id == grp.id) {
           for m in grp.members {
             if !existing.members.contains(&m) {
@@ -6570,6 +6694,10 @@ impl SessionManager {
               existing.messages.push(msg);
             }
           }
+          if existing.captain.is_none() {
+            existing.captain = grp.captain.clone();
+          }
+          prune_dangling_captain(existing);
         } else if !grp.members.is_empty() {
           locked.store.group_chats.push(grp);
           merged_groups += 1;
@@ -6952,6 +7080,9 @@ impl SessionManager {
         }
       }
     }
+    for group in &mut locked.store.group_chats {
+      prune_dangling_captain(group);
+    }
     locked.conflicts = detect_conflicts(&locked.store.accounts);
     if locked.conflicts.is_empty() {
       locked.notice = None;
@@ -7028,7 +7159,36 @@ impl SessionManager {
 
     #[cfg(not(desktop))]
     {
-      let _ = (app, isolate_same_proxy);
+      let _ = isolate_same_proxy;
+      // 安卓此前这里是空转：手动同步/周期同步什么都不做，额度永远不更新。
+      // 现在：小豆走原生额度接口（便宜，周期也跑）；手动同步（force）时
+      // 其余账号再逐个走后台探针路径。全部后台串行，不阻塞调用方。
+      let account_keys: Vec<AccountKey> = {
+        let locked = self.inner.lock().await;
+        locked
+          .store
+          .accounts
+          .iter()
+          .map(|a| AccountKey {
+            provider_id: a.provider_id.clone(),
+            uuid: a.uuid.clone(),
+          })
+          .collect()
+      };
+      let mgr = Arc::clone(self);
+      let app_handle = app.clone();
+      tauri::async_runtime::spawn(async move {
+        for key in account_keys {
+          if key.provider_id.is_xiaodou() {
+            mgr.sync_xiaodou_quota_once(&app_handle, &key).await;
+          } else if force {
+            #[cfg(target_os = "android")]
+            mgr
+              .sync_android_account_quota_probe(&app_handle, &key)
+              .await;
+          }
+        }
+      });
     }
 
     #[cfg(desktop)]
@@ -7153,6 +7313,29 @@ impl SessionManager {
           let app_cold = app.clone();
           tauri::async_runtime::spawn(async move {
             mgr_cold.refresh_account_cookie_expiry(&app_cold, key, force).await;
+          });
+        }
+      }
+
+      {
+        let xiaodou_keys: Vec<AccountKey> = {
+          let locked = self.inner.lock().await;
+          locked
+            .store
+            .accounts
+            .iter()
+            .filter(|a| a.provider_id.is_xiaodou())
+            .map(|a| AccountKey {
+              provider_id: a.provider_id.clone(),
+              uuid: a.uuid.clone(),
+            })
+            .collect()
+        };
+        for key in xiaodou_keys {
+          let mgr_xd = Arc::clone(self);
+          let app_xd = app.clone();
+          tauri::async_runtime::spawn(async move {
+            mgr_xd.sync_xiaodou_quota_once(&app_xd, &key).await;
           });
         }
       }
@@ -8817,6 +9000,20 @@ impl SessionManager {
       return Ok(Self::snapshot_from_locked(&locked));
     }
 
+    // 打开小豆账号后触发一次原生额度/登录态同步（稍等页面登录态落定）
+    if account.provider_id.is_xiaodou() {
+      let mgr = Arc::clone(self);
+      let app_handle = app.clone();
+      let key = AccountKey {
+        provider_id: account.provider_id.clone(),
+        uuid: account.uuid.clone(),
+      };
+      tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
+        mgr.sync_xiaodou_quota_once(&app_handle, &key).await;
+      });
+    }
+
     Ok(self.get_snapshot().await)
   }
 
@@ -9116,7 +9313,7 @@ impl SessionManager {
         .and_then(|spec| {
           Url::parse(&spec.info.entry_url)
             .ok()
-            .map(|u| is_verified_callback_origin(&spec, &u))
+            .map(|u| callback_origin_matches(&spec, &u))
         })
         .unwrap_or(false);
       locked.pending_external_auth = Some(PendingExternalAuth {
@@ -10008,41 +10205,8 @@ impl SessionManager {
       }
     }
 
-    if let Some(detail) = quota_detail_opt {
-      if target.quota_detail.as_ref() != Some(&detail) {
-        target.quota_detail = Some(detail);
-        changed = true;
-      }
-    }
-
-    if let Some(qt) = quota_text_opt {
-      let cleaned_qt = qt.trim();
-      if !cleaned_qt.is_empty() && cleaned_qt.len() <= 60 {
-        // 占位文案（额度未识别/同步中）绝不能覆盖已识别的真实额度，
-        // 否则小豆原生同步到的额度会被网页探针的占位文案冲掉。
-        let is_placeholder_quota = |t: &str| {
-          matches!(
-            t,
-            "额度充足"
-              | "正在同步额度…"
-              | "正在同步额度明细…"
-              | "已登录（额度未识别）"
-              | "已登录（无额度数据）"
-              | "已登录（额度同步超时）"
-          )
-        };
-        let is_placeholder = is_placeholder_quota(cleaned_qt);
-        let should_overwrite = match (&target.quota_text, is_placeholder) {
-          (Some(existing), true) if !is_placeholder_quota(existing) => false,
-          (Some(existing), _) if existing == cleaned_qt && target.quota_percent == quota_pct_opt => false,
-          _ => true,
-        };
-        if should_overwrite {
-          target.quota_text = Some(cleaned_qt.to_string());
-          target.quota_percent = quota_pct_opt;
-          changed = true;
-        }
-      }
+    if apply_quota_fields(target, quota_text_opt, quota_pct_opt, quota_detail_opt) {
+      changed = true;
     }
 
     let needs_cookie_check =
@@ -10554,6 +10718,7 @@ impl SessionManager {
       let prev_name = locked.store.group_chats[idx].name.clone();
       let prev_roles = locked.store.group_chats[idx].member_roles.clone();
       let prev_bindings = locked.store.group_chats[idx].thread_bindings.clone();
+      let prev_captain = locked.store.group_chats[idx].captain.clone();
       locked.store.group_chats[idx].name = clean_name.to_string();
       locked.store.group_chats[idx].members = valid_members.clone();
       locked.store.group_chats[idx]
@@ -10562,11 +10727,14 @@ impl SessionManager {
       locked.store.group_chats[idx]
         .thread_bindings
         .retain(|tb| valid_members.contains(&tb.member));
+      // 编辑群移除队长时清掉悬空队长
+      prune_dangling_captain(&mut locked.store.group_chats[idx]);
       if let Err(err) = save_store_atomic(&locked.store_path, &locked.store) {
         locked.store.group_chats[idx].name = prev_name;
         locked.store.group_chats[idx].members = existing_members;
         locked.store.group_chats[idx].member_roles = prev_roles;
         locked.store.group_chats[idx].thread_bindings = prev_bindings;
+        locked.store.group_chats[idx].captain = prev_captain;
         return Err(err);
       }
 
@@ -10816,6 +10984,11 @@ impl SessionManager {
               tb.member = new_key.clone();
             }
           }
+          // 改类型（API<->CLI）迁移队长，避免队长指向旧 key 悬空
+          if group.captain.as_ref() == Some(&old_key) {
+            group.captain = Some(new_key.clone());
+          }
+          prune_dangling_captain(group);
         }
       }
     } else {
@@ -10849,6 +11022,7 @@ impl SessionManager {
       group.members.retain(|m| m != &removed_key);
       group.member_roles.retain(|mr| mr.member != removed_key);
       group.thread_bindings.retain(|tb| tb.member != removed_key);
+      prune_dangling_captain(group);
     }
 
     if let Err(err) = save_store_atomic(&locked.store_path, &locked.store) {
@@ -10926,6 +11100,16 @@ impl SessionManager {
       .iter()
       .position(|g| g.id == group_id)
       .ok_or_else(|| "未找到对应的群聊".to_string())?;
+    let captain = match captain {
+      Some(cap) => {
+        let uuid = normalize_uuid(&cap.uuid).ok_or_else(|| "队长标识格式非法".to_string())?;
+        Some(AccountKey {
+          provider_id: cap.provider_id,
+          uuid,
+        })
+      }
+      None => None,
+    };
     if let Some(cap) = &captain {
       if !locked.store.group_chats[idx].members.contains(cap) {
         return Err("队长必须是群成员".to_string());
@@ -11236,7 +11420,12 @@ impl SessionManager {
             GroupReplyStatus::Queued | GroupReplyStatus::Sending | GroupReplyStatus::Streaming
           )
       });
-      let is_busy = in_flight || msg_busy;
+      // 同群已有进行中轮次的成员直接排除（in-flight 守卫），
+      // 仅跨群占用（in_flight）仍可排队等待成员锁
+      if msg_busy {
+        continue;
+      }
+      let is_busy = in_flight;
       let in_cooldown = locked
         .account_cooldown_until_ms
         .get(&key)
@@ -11450,7 +11639,28 @@ impl SessionManager {
           ts,
         )?;
 
+        // 同群同成员 in-flight 守卫：该成员上一轮还没落定就拒绝新发送，
+        // 避免同一成员在同一群里并发两轮互相踩页面/上下文。
+        for (member_key, alias, _) in &target_accounts {
+          let busy = locked.store.group_chats[g_idx].messages.iter().any(|m| {
+            m.role == "assistant"
+              && m.sender.as_ref() == Some(member_key)
+              && matches!(
+                m.status,
+                GroupReplyStatus::Queued
+                  | GroupReplyStatus::Sending
+                  | GroupReplyStatus::Streaming
+              )
+          });
+          if busy {
+            return Err(format!(
+              "成员「{alias}」上一轮回复还没完成，请等它回复完再发（已取消本次发送）"
+            ));
+          }
+        }
+
         let workflow_mode = locked.store.group_chats[g_idx].workflow_mode;
+        let prev_msg_len = locked.store.group_chats[g_idx].messages.len();
         let user_id = Uuid::new_v4().hyphenated().to_string();
         let target_keys: Vec<AccountKey> =
           target_accounts.iter().map(|(k, _, _)| k.clone()).collect();
@@ -11507,7 +11717,11 @@ impl SessionManager {
           msgs.drain(..excess);
         }
 
-        save_store_atomic(&locked.store_path, &locked.store)?;
+        if let Err(err) = save_store_atomic(&locked.store_path, &locked.store) {
+          // 落盘失败回滚刚入队的消息，避免 Queued 消息卡死无 worker
+          locked.store.group_chats[g_idx].messages.truncate(prev_msg_len);
+          return Err(err);
+        }
         (
           Self::snapshot_from_locked(&locked),
           user_id,
@@ -12017,6 +12231,25 @@ impl SessionManager {
           return Err("该成员当前未登录或配置不可用，请先检查成员状态".to_string());
         }
 
+        // 同群同成员 in-flight 守卫：已有进行中的轮次时不重试，避免并发两轮
+        let member_busy = locked.store.group_chats[g_idx]
+          .messages
+          .iter()
+          .any(|m| {
+            m.id != msg_id
+              && m.role == "assistant"
+              && m.sender.as_ref() == Some(&member_key)
+              && matches!(
+                m.status,
+                GroupReplyStatus::Queued
+                  | GroupReplyStatus::Sending
+                  | GroupReplyStatus::Streaming
+              )
+          });
+        if member_busy {
+          return Err("该成员上一轮回复还没完成，请等它回复完再重试".to_string());
+        }
+
         let (user_msg_id, raw_content) = locked.store.group_chats[g_idx].messages[..msg_idx]
           .iter()
           .rev()
@@ -12238,6 +12471,322 @@ impl SessionManager {
       }
     }
     serde_json::from_str::<serde_json::Value>(&raw).ok()
+  }
+
+  /// early return 统一落 Error：任何提前退出都不能让消息卡在 Queued/Sending/Streaming。
+  async fn fail_group_message(
+    &self,
+    app: &AppHandle,
+    group_id: &str,
+    msg_id: &str,
+    err: String,
+  ) {
+    self
+      .update_group_message_state(
+        app,
+        group_id,
+        msg_id,
+        GroupReplyStatus::Error,
+        None,
+        Some(Some(err)),
+        true,
+      )
+      .await;
+  }
+
+  /// 获取成员执行槽位：成员锁与信号量共享同一个排队 deadline，
+  /// 超时（或信号量关闭）时消息落 Error 并释放 in-flight 计数。
+  async fn acquire_group_member_slot(
+    &self,
+    app: &AppHandle,
+    group_id: &str,
+    msg_id: &str,
+    member_key: &AccountKey,
+  ) -> Option<GroupMemberSlot> {
+    let queue_deadline = tokio::time::Instant::now()
+      + std::time::Duration::from_secs(GROUP_QUEUE_ACQUIRE_TIMEOUT_SECS);
+    let member_lock = {
+      let mut locked = self.inner.lock().await;
+      *locked
+        .in_flight_group_members
+        .entry(member_key.clone())
+        .or_insert(0) += 1;
+      #[cfg(desktop)]
+      Self::apply_desktop_layout_locked(app, &locked);
+      Arc::clone(
+        locked
+          .group_member_locks
+          .entry(member_key.clone())
+          .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+      )
+    };
+    let member_guard =
+      match tokio::time::timeout_at(queue_deadline, member_lock.lock_owned()).await {
+        Ok(guard) => guard,
+        Err(_) => {
+          self.release_group_member_slot(app, member_key).await;
+          self
+            .fail_group_message(
+              app,
+              group_id,
+              msg_id,
+              "等待该成员上一轮回复超时，已取消本轮发送，请稍后重试".to_string(),
+            )
+            .await;
+          return None;
+        }
+      };
+    let permit = match tokio::time::timeout_at(
+      queue_deadline,
+      Arc::clone(&self.group_worker_semaphore).acquire_owned(),
+    )
+    .await
+    {
+      Ok(Ok(permit)) => permit,
+      _ => {
+        drop(member_guard);
+        self.release_group_member_slot(app, member_key).await;
+        self
+          .fail_group_message(
+            app,
+            group_id,
+            msg_id,
+            "等待群聊工作线程超时，已取消本轮发送，请稍后重试".to_string(),
+          )
+          .await;
+        return None;
+      }
+    };
+    Some(GroupMemberSlot {
+      _member_guard: member_guard,
+      _permit: permit,
+    })
+  }
+
+  /// 释放成员槽位的 in-flight 计数（锁/信号量本身随 GroupMemberSlot drop 释放）。
+  async fn release_group_member_slot(&self, app: &AppHandle, member_key: &AccountKey) {
+    #[cfg(not(desktop))]
+    let _ = app;
+    let mut locked = self.inner.lock().await;
+    if let Some(cnt) = locked.in_flight_group_members.get_mut(member_key) {
+      *cnt = cnt.saturating_sub(1);
+      if *cnt == 0 {
+        locked.in_flight_group_members.remove(member_key);
+      }
+    }
+    #[cfg(desktop)]
+    {
+      if let Some(entry) = locked.warm_pool.get_mut(member_key) {
+        entry.last_used_ms = now_ms();
+      }
+      Self::apply_desktop_layout_locked(app, &locked);
+    }
+  }
+
+  /// 群聊成功/失败回写 auth_state（安卓后台路径此前从不回写，
+  /// 账号卡片登录态与群聊实际结果脱节）。外部成员无账号记录，直接跳过。
+  async fn apply_group_turn_auth_state(
+    &self,
+    app: &AppHandle,
+    member_key: &AccountKey,
+    state: AuthState,
+  ) {
+    if member_key.provider_id.is_external() {
+      return;
+    }
+    let snap_opt = {
+      let mut locked = self.inner.lock().await;
+      let Some(acc) = locked
+        .store
+        .accounts
+        .iter_mut()
+        .find(|a| a.provider_id == member_key.provider_id && a.uuid == member_key.uuid)
+      else {
+        return;
+      };
+      if acc.auth_state == state {
+        return;
+      }
+      acc.auth_state = state;
+      if state == AuthState::LoggedOut {
+        acc.quota_text = None;
+        acc.quota_percent = None;
+        acc.quota_detail = None;
+      }
+      if save_store_atomic(&locked.store_path, &locked.store).is_err() {
+        return;
+      }
+      Some(Self::snapshot_from_locked(&locked))
+    };
+    if let Some(snap) = snap_opt {
+      self.emit_snapshot(app, &snap);
+    }
+  }
+
+  /// 额度同步结果落盘：置已登录 + 占位文案不覆盖真实额度。
+  async fn apply_account_quota_sync(
+    &self,
+    app: &AppHandle,
+    member_key: &AccountKey,
+    quota_text: Option<String>,
+    quota_percent: Option<u8>,
+    quota_detail: Option<QuotaDetail>,
+  ) {
+    let snap_opt = {
+      let mut locked = self.inner.lock().await;
+      let Some(acc) = locked
+        .store
+        .accounts
+        .iter_mut()
+        .find(|a| a.provider_id == member_key.provider_id && a.uuid == member_key.uuid)
+      else {
+        return;
+      };
+      let mut changed = false;
+      if acc.auth_state != AuthState::Authenticated {
+        acc.auth_state = AuthState::Authenticated;
+        changed = true;
+      }
+      changed |= apply_quota_fields(acc, quota_text, quota_percent, quota_detail);
+      if !changed {
+        return;
+      }
+      if save_store_atomic(&locked.store_path, &locked.store).is_err() {
+        return;
+      }
+      Some(Self::snapshot_from_locked(&locked))
+    };
+    if let Some(snap) = snap_opt {
+      self.emit_snapshot(app, &snap);
+    }
+  }
+
+  /// 小豆原生额度/登录态同步一次（打开账号、手动同步、群聊前共用）。
+  async fn sync_xiaodou_quota_once(self: &Arc<Self>, app: &AppHandle, member_key: &AccountKey) {
+    let Ok(cookie_header) = self.read_xiaodou_cookie_header(app, member_key).await else {
+      return;
+    };
+    if crate::protocol_xiaodou::extract_xiaodou_session(&cookie_header).is_none() {
+      return;
+    }
+    let proxy_url = {
+      let locked = self.inner.lock().await;
+      locked
+        .store
+        .accounts
+        .iter()
+        .find(|a| a.provider_id == member_key.provider_id && a.uuid == member_key.uuid)
+        .and_then(|a| {
+          platform::parse_account_proxy(a.proxy_url.as_deref().unwrap_or_default()).ok()
+        })
+        .flatten()
+    };
+    match crate::protocol_xiaodou::fetch_account_status(proxy_url.as_ref(), &cookie_header).await
+    {
+      crate::protocol_client::ProtocolOutcome::Ok(status) => {
+        self
+          .apply_account_quota_sync(
+            app,
+            member_key,
+            status.quota_text,
+            status.quota_percent,
+            status.quota_detail,
+          )
+          .await;
+      }
+      crate::protocol_client::ProtocolOutcome::NeedsAuth(_) => {
+        self
+          .apply_group_turn_auth_state(app, member_key, AuthState::LoggedOut)
+          .await;
+      }
+      crate::protocol_client::ProtocolOutcome::FallbackWebView(_) => {}
+    }
+  }
+
+  /// 安卓后台探针额度同步：经后台 WebView 池跑身份/额度探针。
+  /// 只在探针确认已登录时回写额度/登录态；探针说未登录不采信
+  /// （后台页可能还没加载完，误判会把成员清出群聊）。
+  #[cfg(target_os = "android")]
+  async fn sync_android_account_quota_probe(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    member_key: &AccountKey,
+  ) {
+    let Some(spec) = resolve_provider(&member_key.provider_id) else {
+      return;
+    };
+    if !spec.info.enabled || spec.info.entry_url.trim().is_empty() {
+      return;
+    }
+    // 该成员正在群聊时不抢页面
+    let member_lock = {
+      let mut locked = self.inner.lock().await;
+      Arc::clone(
+        locked
+          .group_member_locks
+          .entry(member_key.clone())
+          .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+      )
+    };
+    let Ok(_guard) = member_lock.try_lock_owned() else {
+      return;
+    };
+    let wrapped = format!(
+      "{BACKGROUND_RAF_INIT_JS};\n{net};\n{IDENTITY_PROBE_JS}",
+      net = crate::site_adapters::NET_HOOK_INIT_JS
+    );
+    for attempt in 0..4 {
+      if attempt > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+      }
+      let Ok(resp) = tokio::time::timeout(
+        std::time::Duration::from_millis(20_000),
+        crate::platform::mobile::group_webview_eval(
+          app,
+          member_key.provider_id.as_str(),
+          &member_key.uuid,
+          &spec.info.entry_url,
+          spec.allowed_hosts.clone(),
+          &wrapped,
+          15_000,
+          self.auto_approve.load(Ordering::SeqCst),
+        ),
+      )
+      .await
+      else {
+        return;
+      };
+      let Ok(resp) = resp else {
+        return;
+      };
+      let parsed = serde_json::from_str::<String>(&resp.result)
+        .ok()
+        .and_then(|inner| serde_json::from_str::<serde_json::Value>(&inner).ok())
+        .or_else(|| serde_json::from_str::<serde_json::Value>(&resp.result).ok());
+      let Some(val) = parsed else {
+        continue;
+      };
+      if val.get("auth").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let quota_text = val
+          .get("quotaText")
+          .and_then(|v| v.as_str())
+          .map(|t| t.trim().to_string())
+          .filter(|t| !t.is_empty());
+        let quota_pct = val
+          .get("quotaPct")
+          .and_then(|v| v.as_u64())
+          .map(|n| n.min(100) as u8);
+        let quota_detail = val
+          .get("quotaDetail")
+          .filter(|v| !v.is_null())
+          .and_then(|v| serde_json::from_value::<QuotaDetail>(v.clone()).ok())
+          .filter(|d| !d.plan_label.trim().is_empty() || !d.plan_value.trim().is_empty());
+        self
+          .apply_account_quota_sync(app, member_key, quota_text, quota_pct, quota_detail)
+          .await;
+        return;
+      }
+    }
   }
 
   async fn update_group_message_state(
@@ -13147,7 +13696,14 @@ impl SessionManager {
       }
 
       ResolvedMemberTransport::XiaodouNative { .. } => {
-        match self
+        // 小豆原生也纳入成员锁+信号量：同成员不并发，排队超时落 Error
+        let Some(slot) = self
+          .acquire_group_member_slot(app, group_id, msg_id, member_key)
+          .await
+        else {
+          return None;
+        };
+        let outcome = self
           .execute_xiaodou_native_turn(
             app,
             group_id,
@@ -13158,8 +13714,10 @@ impl SessionManager {
             stage_instruction,
             hop_depth,
           )
-          .await
-        {
+          .await;
+        drop(slot);
+        self.release_group_member_slot(app, member_key).await;
+        match outcome {
           XiaodouTurnOutcome::Done(reply) => Some(reply),
           XiaodouTurnOutcome::Failed => None,
           XiaodouTurnOutcome::FallbackWebView => {
@@ -13183,7 +13741,14 @@ impl SessionManager {
       }
       ResolvedMemberTransport::OpenAiApi { agent }
       | ResolvedMemberTransport::LocalCli { agent } => {
-        self
+        // API/CLI 成员也纳入成员锁+信号量：同成员不并发，排队超时落 Error
+        let Some(slot) = self
+          .acquire_group_member_slot(app, group_id, msg_id, member_key)
+          .await
+        else {
+          return None;
+        };
+        let reply = self
           .execute_external_member_turn(
             app,
             group_id,
@@ -13195,7 +13760,10 @@ impl SessionManager {
             stage_instruction,
             hop_depth,
           )
-          .await
+          .await;
+        drop(slot);
+        self.release_group_member_slot(app, member_key).await;
+        reply
       }
     }
   }
@@ -13216,108 +13784,71 @@ impl SessionManager {
     attachment: Option<&GroupAttachment>,
     hop_depth: u8,
   ) -> Option<String> {
-        #[cfg(target_os = "android")]
-        {
-          let _ = (fallback_stage_instruction, attachment);
-          let member_lock = {
-            let mut locked = self.inner.lock().await;
-            Arc::clone(
-              locked
-                .group_member_locks
-                .entry(member_key.clone())
-                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-            )
-          };
-          let _member_guard = member_lock.lock_owned().await;
-          if let Ok(_permit) =
-            Arc::clone(&self.group_worker_semaphore).acquire_owned().await
-          {
-            self
-              .execute_android_webview_member_turn(
-                app,
-                group_id,
-                member_key,
-                msg_id,
-                user_msg_id,
-                raw_user_content,
-                stage_instruction,
-                hop_depth,
-              )
-              .await
-          } else {
-            None
-          }
-        }
-        #[cfg(all(not(desktop), not(target_os = "android")))]
-        {
-          let _ = (fallback_stage_instruction, attachment);
-          self
-            .update_group_message_state(
-              app,
-              group_id,
-              msg_id,
-              GroupReplyStatus::Error,
-              None,
-              Some(Some(
-                "此平台暂不支持网页账号成员自动回复，已跳过".to_string(),
-              )),
-              true,
-            )
-            .await;
-          None
-        }
-        #[cfg(desktop)]
-        {
-        let member_lock = {
-          let mut locked = self.inner.lock().await;
-          *locked
-            .in_flight_group_members
-            .entry(member_key.clone())
-            .or_insert(0) += 1;
-          Self::apply_desktop_layout_locked(app, &locked);
-          Arc::clone(
-            locked
-              .group_member_locks
-              .entry(member_key.clone())
-              .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-          )
-        };
-        let _member_guard = member_lock.lock_owned().await;
-        let reply = if let Ok(_permit) = Arc::clone(&self.group_worker_semaphore).acquire_owned().await {
-          self
-            .execute_webview_member_turn(
-              app,
-              group_id,
-              member_key,
-              msg_id,
-              user_msg_id,
-              raw_user_content,
-              stage_instruction,
-              fallback_stage_instruction,
-              attachment,
-              hop_depth,
-            )
-            .await
-        } else {
-          None
-        };
-
-        {
-          let mut locked = self.inner.lock().await;
-          if let Some(cnt) = locked.in_flight_group_members.get_mut(member_key) {
-            *cnt = cnt.saturating_sub(1);
-            if *cnt == 0 {
-              locked.in_flight_group_members.remove(member_key);
-            }
-          }
-          if let Some(entry) = locked.warm_pool.get_mut(member_key) {
-            entry.last_used_ms = now_ms();
-          }
-          Self::apply_desktop_layout_locked(app, &locked);
-        }
-        reply
-        }
-        }
+    #[cfg(target_os = "android")]
+    {
+      let _ = (fallback_stage_instruction, attachment);
+      let Some(slot) = self
+        .acquire_group_member_slot(app, group_id, msg_id, member_key)
+        .await
+      else {
+        return None;
+      };
+      let reply = self
+        .execute_android_webview_member_turn(
+          app,
+          group_id,
+          member_key,
+          msg_id,
+          user_msg_id,
+          raw_user_content,
+          stage_instruction,
+          hop_depth,
+        )
+        .await;
+      drop(slot);
+      self.release_group_member_slot(app, member_key).await;
+      reply
+    }
+    #[cfg(all(not(desktop), not(target_os = "android")))]
+    {
+      let _ = (fallback_stage_instruction, attachment);
+      self
+        .fail_group_message(
+          app,
+          group_id,
+          msg_id,
+          "此平台暂不支持网页账号成员自动回复，已跳过".to_string(),
+        )
+        .await;
+      None
+    }
+    #[cfg(desktop)]
+    {
+      let Some(slot) = self
+        .acquire_group_member_slot(app, group_id, msg_id, member_key)
+        .await
+      else {
+        return None;
+      };
+      let reply = self
+        .execute_webview_member_turn(
+          app,
+          group_id,
+          member_key,
+          msg_id,
+          user_msg_id,
+          raw_user_content,
+          stage_instruction,
+          fallback_stage_instruction,
+          attachment,
+          hop_depth,
+        )
+        .await;
+      drop(slot);
+      self.release_group_member_slot(app, member_key).await;
+      reply
+    }
+  }
 
   /// 安卓：经后台 WebView 池执行网页 Agent 成员一轮对话。
   #[cfg(target_os = "android")]
@@ -13333,6 +13864,9 @@ impl SessionManager {
     stage_instruction: Option<&str>,
     hop_depth: u8,
   ) -> Option<String> {
+    // 本轮总 deadline：发送重试 + 轮询 + 每次 eval 耗时全部计入 180 秒
+    let turn_deadline = std::time::Instant::now()
+      + std::time::Duration::from_secs(GROUP_POLL_DEADLINE_SECS);
     if !self
       .update_group_message_state(
         app,
@@ -13374,6 +13908,14 @@ impl SessionManager {
       )
       .await
     else {
+      self
+        .fail_group_message(
+          app,
+          group_id,
+          msg_id,
+          "群聊上下文已失效（群或成员已被移除），本轮发送已取消".to_string(),
+        )
+        .await;
       return None;
     };
     let adapter = {
@@ -13399,17 +13941,25 @@ impl SessionManager {
           "{BACKGROUND_RAF_INIT_JS};\n{net};\n{script}",
           net = crate::site_adapters::NET_HOOK_INIT_JS
         );
-        crate::platform::mobile::group_webview_eval(
-          &app,
-          &provider_id,
-          &uuid,
-          &entry_url,
-          allowed_hosts,
-          &wrapped,
-          timeout_ms,
-          auto_approve,
+        // Rust 桥超时兜底：原生层不回包时 timeout+5 秒强制返回，绝不无限挂起
+        match tokio::time::timeout(
+          std::time::Duration::from_millis(timeout_ms.saturating_add(5_000)),
+          crate::platform::mobile::group_webview_eval(
+            &app,
+            &provider_id,
+            &uuid,
+            &entry_url,
+            allowed_hosts,
+            &wrapped,
+            timeout_ms,
+            auto_approve,
+          ),
         )
         .await
+        {
+          Ok(res) => res,
+          Err(_) => Err(format!("页面脚本执行超时（{} 秒）", timeout_ms / 1000)),
+        }
       }
     };
     let parse = |raw: &str| -> Option<serde_json::Value> {
@@ -13426,7 +13976,14 @@ impl SessionManager {
     let mut send_res: Option<serde_json::Value> = None;
     let mut last_err = String::new();
     for attempt in 0..8 {
-      match eval(send_js.clone(), 20_000).await {
+      let remaining_ms = turn_deadline
+        .saturating_duration_since(std::time::Instant::now())
+        .as_millis() as u64;
+      if remaining_ms == 0 {
+        last_err = "等待页面就绪超时".to_string();
+        break;
+      }
+      match eval(send_js.clone(), remaining_ms.min(20_000)).await {
         Ok(resp) => match parse(&resp.result) {
           Some(v) => {
             let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
@@ -13479,6 +14036,16 @@ impl SessionManager {
       } else {
         GroupReplyStatus::Error
       };
+      // 失败回写 auth_state：明确掉登录 -> LoggedOut，待授权 -> Unknown
+      if status == "logged_out" {
+        self
+          .apply_group_turn_auth_state(app, member_key, AuthState::LoggedOut)
+          .await;
+      } else if status == "needs_auth" {
+        self
+          .apply_group_turn_auth_state(app, member_key, AuthState::Unknown)
+          .await;
+      }
       self
         .update_group_message_state(
           app,
@@ -13504,17 +14071,28 @@ impl SessionManager {
       )
       .await
     {
+      self
+        .fail_group_message(app, group_id, msg_id, "群聊消息已失效，本轮发送已取消".to_string())
+        .await;
       return None;
     }
     // 轮询回复
     let poll_js = build_group_poll_js(&adapter, msg_id);
     let mut last_text = String::new();
     let mut last_transient = false;
-    // 轮询放慢到 2 秒、总上限约 4 分钟：900ms 重型 DOM 脚本双成员并行
-    // 会把主线程/内存压满导致卡死（真机已复现），稳定优先。
-    for _ in 0..120 {
-      tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
-      let Ok(resp) = eval(poll_js.clone(), 15_000).await else {
+    // 轮询放慢到 2 秒（900ms 重型 DOM 脚本双成员并行会把主线程/内存压满
+    // 导致卡死，真机已复现）；总时长按 deadline 算，eval 耗时计入，
+    // 不再是"120 次"——eval 变慢时旧写法总时长会失控到半小时以上。
+    while std::time::Instant::now() < turn_deadline {
+      let remaining = turn_deadline.saturating_duration_since(std::time::Instant::now());
+      tokio::time::sleep(remaining.min(std::time::Duration::from_millis(2000))).await;
+      let remaining_ms = turn_deadline
+        .saturating_duration_since(std::time::Instant::now())
+        .as_millis() as u64;
+      if remaining_ms == 0 {
+        break;
+      }
+      let Ok(resp) = eval(poll_js.clone(), remaining_ms.min(15_000)).await else {
         continue;
       };
       let Some(res) = parse(&resp.result) else {
@@ -13558,6 +14136,10 @@ impl SessionManager {
               true,
             )
             .await;
+          // 成功回写 auth_state
+          self
+            .apply_group_turn_auth_state(app, member_key, AuthState::Authenticated)
+            .await;
           return Some(final_text);
         }
         "needs_auth" => {
@@ -13573,6 +14155,9 @@ impl SessionManager {
               )),
               true,
             )
+            .await;
+          self
+            .apply_group_turn_auth_state(app, member_key, AuthState::Unknown)
             .await;
           return None;
         }
@@ -13601,6 +14186,9 @@ impl SessionManager {
                       true,
                     )
                     .await;
+                  self
+                    .apply_group_turn_auth_state(app, member_key, AuthState::Authenticated)
+                    .await;
                   return Some(sync_text);
                 }
               }
@@ -13618,11 +14206,20 @@ impl SessionManager {
                 text
               }),
               Some(Some(
-                err_opt.unwrap_or_else(|| "生成回复失败或超时".to_string()),
+                err_opt.clone().unwrap_or_else(|| "生成回复失败或超时".to_string()),
               )),
               true,
             )
             .await;
+          // 鉴权类失败回写 LoggedOut
+          if err_opt
+            .as_deref()
+            .is_some_and(|e| e.contains("鉴权失效") || e.contains("重新登录"))
+          {
+            self
+              .apply_group_turn_auth_state(app, member_key, AuthState::LoggedOut)
+              .await;
+          }
           return None;
         }
         _ => {
@@ -13641,11 +14238,37 @@ impl SessionManager {
               )
               .await
             {
+              self
+                .fail_group_message(
+                  app,
+                  group_id,
+                  msg_id,
+                  "群聊消息已失效，本轮发送已取消".to_string(),
+                )
+                .await;
               return None;
             }
           }
         }
       }
+    }
+    // deadline 到期落定：已有正文按 Done 保存，无正文才报超时
+    if !last_transient && !last_text.trim().is_empty() {
+      self
+        .update_group_message_state(
+          app,
+          group_id,
+          msg_id,
+          GroupReplyStatus::Done,
+          Some(last_text.clone()),
+          Some(None),
+          true,
+        )
+        .await;
+      self
+        .apply_group_turn_auth_state(app, member_key, AuthState::Authenticated)
+        .await;
+      return Some(last_text);
     }
     self
       .update_group_message_state(
@@ -13653,8 +14276,11 @@ impl SessionManager {
         group_id,
         msg_id,
         GroupReplyStatus::Error,
-        Some(if last_transient { String::new() } else { last_text }),
-        Some(Some("等待回复超时".to_string())),
+        Some(String::new()),
+        Some(Some(format!(
+          "等待回复超时（{} 秒）",
+          GROUP_POLL_DEADLINE_SECS
+        ))),
         true,
       )
       .await;
@@ -13679,11 +14305,14 @@ impl SessionManager {
         .into_iter()
         .map(|u| u.to_string())
         .collect::<Vec<_>>();
-      if let Ok(list) = platform::mobile::export_profile_cookies(
-        app,
-        &member_key.uuid,
-        spec.allowed_hosts.clone(),
-        urls,
+      if let Ok(Ok(list)) = tokio::time::timeout(
+        std::time::Duration::from_secs(35),
+        platform::mobile::export_profile_cookies(
+          app,
+          &member_key.uuid,
+          spec.allowed_hosts.clone(),
+          urls,
+        ),
       )
       .await
       {
@@ -13786,6 +14415,14 @@ impl SessionManager {
       )
       .await
     else {
+      self
+        .fail_group_message(
+          app,
+          group_id,
+          msg_id,
+          "群聊上下文已失效（群或成员已被移除），本轮发送已取消".to_string(),
+        )
+        .await;
       return XiaodouTurnOutcome::Failed;
     };
     let cookie_header = match self.read_xiaodou_cookie_header(app, member_key).await {
@@ -13819,6 +14456,9 @@ impl SessionManager {
           true,
         )
         .await;
+      self
+        .apply_group_turn_auth_state(app, member_key, AuthState::LoggedOut)
+        .await;
       return XiaodouTurnOutcome::Failed;
     }
     let proxy_url = {
@@ -13831,29 +14471,22 @@ impl SessionManager {
         .and_then(|a| platform::parse_account_proxy(a.proxy_url.as_deref().unwrap_or_default()).ok())
         .flatten()
     };
-    // 同步小豆真实额度/登录态到账号卡片（此前额度接口从未被调用，
-    // 卡片一直显示额度未识别）。失败不阻断群聊，成员绝不因此被清除。
+    // 同步小豆真实额度/登录态到账号卡片（占位文案不覆盖真实额度）。
+    // 失败不阻断群聊，成员绝不因此被清除。
     if let crate::protocol_client::ProtocolOutcome::Ok(status) =
       crate::protocol_xiaodou::fetch_account_status(proxy_url.as_ref(), &cookie_header).await
     {
-      let mut locked = self.inner.lock().await;
-      if let Some(acc) = locked.store.accounts.iter_mut().find(|a| {
-        a.provider_id == member_key.provider_id && a.uuid == member_key.uuid
-      }) {
-        acc.auth_state = AuthState::Authenticated;
-        if status.quota_text.is_some() {
-          acc.quota_text = status.quota_text.clone();
-        }
-        if status.quota_percent.is_some() {
-          acc.quota_percent = status.quota_percent;
-        }
-        if status.quota_detail.is_some() {
-          acc.quota_detail = status.quota_detail.clone();
-        }
-        let _ = save_store_atomic(&locked.store_path, &locked.store);
-      }
+      self
+        .apply_account_quota_sync(
+          app,
+          member_key,
+          status.quota_text,
+          status.quota_percent,
+          status.quota_detail,
+        )
+        .await;
     }
-    let _ = self
+    if !self
       .update_group_message_state(
         app,
         group_id,
@@ -13863,7 +14496,13 @@ impl SessionManager {
         Some(None),
         false,
       )
-      .await;
+      .await
+    {
+      self
+        .fail_group_message(app, group_id, msg_id, "群聊消息已失效，本轮发送已取消".to_string())
+        .await;
+      return XiaodouTurnOutcome::Failed;
+    }
     let (prog_tx, mut prog_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let mgr_prog = Arc::clone(self);
     let app_prog = app.clone();
@@ -13894,14 +14533,32 @@ impl SessionManager {
         }
       }
     });
-    let outcome = crate::protocol_xiaodou::send_and_stream_reply(
-      proxy_url.as_ref(),
-      &cookie_header,
-      &prompt_text,
-      false,
-      Some(prog_tx),
+    let outcome = match tokio::time::timeout(
+      std::time::Duration::from_secs(GROUP_POLL_DEADLINE_SECS),
+      crate::protocol_xiaodou::send_and_stream_reply(
+        proxy_url.as_ref(),
+        &cookie_header,
+        &prompt_text,
+        false,
+        Some(prog_tx),
+      ),
     )
-    .await;
+    .await
+    {
+      Ok(outcome) => outcome,
+      Err(_) => {
+        let _ = fwd_handle.await;
+        self
+          .fail_group_message(
+            app,
+            group_id,
+            msg_id,
+            format!("小豆原生通道等待回复超时（{} 秒）", GROUP_POLL_DEADLINE_SECS),
+          )
+          .await;
+        return XiaodouTurnOutcome::Failed;
+      }
+    };
     let _ = fwd_handle.await;
     match outcome {
       crate::protocol_client::ProtocolOutcome::Ok(reply) => {
@@ -13936,6 +14593,9 @@ impl SessionManager {
             true,
           )
           .await;
+        self
+          .apply_group_turn_auth_state(app, member_key, AuthState::Authenticated)
+          .await;
         XiaodouTurnOutcome::Done(text)
       }
       crate::protocol_client::ProtocolOutcome::NeedsAuth(err) => {
@@ -13944,11 +14604,14 @@ impl SessionManager {
             app,
             group_id,
             msg_id,
-            GroupReplyStatus::Error,
+            GroupReplyStatus::NeedsAuth,
             None,
             Some(Some(format!("{err}，请打开小豆账号重新登录"))),
             true,
           )
+          .await;
+        self
+          .apply_group_turn_auth_state(app, member_key, AuthState::LoggedOut)
           .await;
         XiaodouTurnOutcome::Failed
       }
@@ -13998,6 +14661,14 @@ impl SessionManager {
       )
       .await
     else {
+      self
+        .fail_group_message(
+          app,
+          group_id,
+          msg_id,
+          "群聊上下文已失效（群或成员已被移除），本轮发送已取消".to_string(),
+        )
+        .await;
       return None;
     };
 
@@ -14013,6 +14684,9 @@ impl SessionManager {
       )
       .await
     {
+      self
+        .fail_group_message(app, group_id, msg_id, "群聊消息已失效，本轮发送已取消".to_string())
+        .await;
       return None;
     }
 
@@ -14037,7 +14711,10 @@ impl SessionManager {
       }
     });
 
-    let result = match agent.kind {
+    let result = match tokio::time::timeout(
+      std::time::Duration::from_secs(GROUP_POLL_DEADLINE_SECS),
+      async {
+        match agent.kind {
       ExternalAgentKind::OpenaiApi => {
         group_transport::execute_openai_api_turn(agent, &system_section, &user_section, |partial| {
           let _ = prog_tx.send(partial);
@@ -14057,7 +14734,16 @@ impl SessionManager {
           let _ = &full_prompt;
           Err("移动端不支持本地 CLI 成员，已跳过（请改用 API 成员或在桌面端使用）".to_string())
         }
-      }
+        }
+      },
+    )
+    .await
+    {
+      Ok(result) => result,
+      Err(_) => Err(format!(
+        "等待成员回复超时（{} 秒）",
+        GROUP_POLL_DEADLINE_SECS
+      )),
     };
 
     drop(prog_tx);
@@ -14256,6 +14942,9 @@ impl SessionManager {
     attachment: Option<&GroupAttachment>,
     hop_depth: u8,
   ) -> Option<String> {
+    // 本轮总 deadline：发送重试 + 两轮 reload 重试 + 轮询 + eval 耗时全部计入
+    let turn_deadline = std::time::Instant::now()
+      + std::time::Duration::from_secs(GROUP_POLL_DEADLINE_SECS);
     if !self
       .update_group_message_state(
         app,
@@ -14295,6 +14984,9 @@ impl SessionManager {
       .await;
 
     for retry_round in 0..2usize {
+      if std::time::Instant::now() >= turn_deadline {
+        break;
+      }
       Self::wake_and_settle_group_webview(&wv).await;
 
       let Some((_, _, prompt_text, fingerprint)) = self
@@ -14310,6 +15002,14 @@ impl SessionManager {
         )
         .await
       else {
+        self
+          .fail_group_message(
+            app,
+            group_id,
+            msg_id,
+            "群聊上下文已失效（群或成员已被移除），本轮发送已取消".to_string(),
+          )
+          .await;
         return None;
       };
 
@@ -14360,6 +15060,9 @@ impl SessionManager {
       let mut send_eval_misses = 0usize;
       let mut recovered_dead_wv = false;
       for attempt in 0..24 {
+        if std::time::Instant::now() >= turn_deadline {
+          break;
+        }
         let send_res = match Self::eval_json_callback(&wv, &send_js).await {
           Some(v) => {
             send_eval_misses = 0;
@@ -14424,7 +15127,17 @@ impl SessionManager {
         }
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
       }
-      let send_res = send_res_opt?;
+      let Some(send_res) = send_res_opt else {
+        self
+          .fail_group_message(
+            app,
+            group_id,
+            msg_id,
+            "无法向该账号页面注入消息脚本（或等待页面就绪超时）".to_string(),
+          )
+          .await;
+        return None;
+      };
 
       if !send_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
         let status_str = send_res.get("status").and_then(|v| v.as_str()).unwrap_or("error");
@@ -14480,6 +15193,9 @@ impl SessionManager {
         )
         .await
       {
+        self
+          .fail_group_message(app, group_id, msg_id, "群聊消息已失效，本轮发送已取消".to_string())
+          .await;
         return None;
       }
 
@@ -14488,8 +15204,10 @@ impl SessionManager {
       let mut last_pushed_is_transient = false;
       let mut poll_eval_misses = 0usize;
       let mut trigger_reload_retry = false;
-      for _ in 0..420 {
-        tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+      // 轮询总时长按 deadline 算（eval 耗时计入），不再是固定 420 次
+      while std::time::Instant::now() < turn_deadline {
+        let remaining = turn_deadline.saturating_duration_since(std::time::Instant::now());
+        tokio::time::sleep(remaining.min(std::time::Duration::from_millis(450))).await;
         let res = match Self::eval_json_callback(&wv, &poll_js).await {
           Some(v) => {
             poll_eval_misses = 0;
@@ -14655,6 +15373,14 @@ impl SessionManager {
                 )
                 .await
               {
+                self
+                  .fail_group_message(
+                    app,
+                    group_id,
+                    msg_id,
+                    "群聊消息已失效，本轮发送已取消".to_string(),
+                  )
+                  .await;
                 return None;
               }
             }
@@ -14662,7 +15388,7 @@ impl SessionManager {
         }
       }
 
-      if trigger_reload_retry {
+      if trigger_reload_retry && std::time::Instant::now() < turn_deadline {
         {
           let mut locked = self.inner.lock().await;
           locked
@@ -14741,7 +15467,10 @@ impl SessionManager {
         msg_id,
         GroupReplyStatus::Error,
         Some(String::new()),
-        Some(Some("等待回复超时，请切换至该账号页面查看详情".to_string())),
+        Some(Some(format!(
+          "等待回复超时（{} 秒），请切换至该账号页面查看详情",
+          GROUP_POLL_DEADLINE_SECS
+        ))),
         true,
       )
       .await;
@@ -15058,6 +15787,16 @@ impl SessionManager {
         spawned.push((target_key, reply_msg_id, relay_prompt.clone(), next_visited.clone()));
       }
       if save_store_atomic(&locked.store_path, &locked.store).is_err() {
+        for (_, mid, _, _) in &spawned {
+          if let Some(m) = locked.store.group_chats[g_idx]
+            .messages
+            .iter_mut()
+            .find(|m| &m.id == mid)
+          {
+            m.status = GroupReplyStatus::Error;
+            m.error = Some("接力消息落盘失败，已取消".to_string());
+          }
+        }
         return;
       }
       let snap = Self::snapshot_from_locked(&locked);
@@ -16314,5 +17053,86 @@ mod tests {
 
     drop(locked);
     let _ = std::fs::remove_dir_all(&temp_dir);
+  }
+
+  #[test]
+  fn placeholder_quota_never_overwrites_real_quota() {
+    let mut acc = make_test_account(
+      ProviderId::from_slug("xiaodou"),
+      "00000000-0000-4000-8000-0000000000aa",
+      "小豆",
+    );
+    acc.quota_text = Some("剩余 80%".to_string());
+    acc.quota_percent = Some(80);
+    acc.quota_detail = Some(QuotaDetail {
+      plan_label: "套餐".to_string(),
+      plan_value: "剩余 80%".to_string(),
+      plan_subtext: None,
+      plan_used_percent: Some(20),
+      extra_label: None,
+      extra_value: None,
+      extra_subtext: None,
+      extra_used_percent: None,
+    });
+    for placeholder in [
+      "已登录（额度未识别）",
+      "正在同步额度…",
+      "额度同步中",
+      "已登录（额度同步超时）",
+      "同步超时，点击账号查看",
+    ] {
+      assert!(is_placeholder_quota_text(placeholder), "{placeholder}");
+      let changed = apply_quota_fields(&mut acc, Some(placeholder.to_string()), None, None);
+      assert!(!changed, "{placeholder}");
+      assert_eq!(acc.quota_text.as_deref(), Some("剩余 80%"));
+      assert_eq!(acc.quota_percent, Some(80));
+      assert!(acc.quota_detail.is_some());
+    }
+    // 真实额度正常覆盖
+    assert!(apply_quota_fields(
+      &mut acc,
+      Some("剩余 50%".to_string()),
+      Some(50),
+      None
+    ));
+    assert_eq!(acc.quota_percent, Some(50));
+  }
+
+  #[test]
+  fn dangling_captain_pruned_and_callback_origin_ignores_path() {
+    let member = AccountKey {
+      provider_id: ProviderId::muse(),
+      uuid: "00000000-0000-4000-8000-000000000001".to_string(),
+    };
+    let outsider = AccountKey {
+      provider_id: ProviderId::hark(),
+      uuid: "00000000-0000-4000-8000-000000000002".to_string(),
+    };
+    let mut group = GroupChatRecord {
+      id: "g1".to_string(),
+      name: "测试群".to_string(),
+      members: vec![member.clone()],
+      created_at_ms: 1,
+      messages: Vec::new(),
+      shared_context: String::new(),
+      shared_skills: Vec::new(),
+      member_roles: Vec::new(),
+      workflow_mode: GroupWorkflowMode::Captain,
+      max_relay_hops: 2,
+      thread_bindings: Vec::new(),
+      captain: Some(outsider),
+    };
+    prune_dangling_captain(&mut group);
+    assert!(group.captain.is_none());
+    group.captain = Some(member);
+    prune_dangling_captain(&mut group);
+    assert!(group.captain.is_some());
+
+    // callback_origins 带路径时只比 origin
+    let spec = resolve_provider(&ProviderId::from_slug("codex")).expect("codex preset");
+    let entry = Url::parse(&spec.info.entry_url).unwrap();
+    assert!(callback_origin_matches(&spec, &entry));
+    let other = Url::parse("https://example.com/codex").unwrap();
+    assert!(!callback_origin_matches(&spec, &other));
   }
 }

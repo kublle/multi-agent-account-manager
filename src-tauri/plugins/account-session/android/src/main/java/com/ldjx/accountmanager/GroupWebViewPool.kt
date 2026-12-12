@@ -26,7 +26,8 @@ import java.util.concurrent.TimeUnit
 /**
  * 后台 WebView 池：群聊里网页 Agent 账号成员自动发/收消息用。
  * 每个账号一个隐藏 WebView（MULTI_PROFILE 隔离登录态），挂在当前 Activity
- * decorView 的 1x1 透明容器里，避免 JS 定时器被节流。
+ * decorView 的透明容器里（固定逻辑尺寸约 800x1200，够 SPA 渲染输入框，
+ * 又不占满屏合成），避免 JS 定时器被节流。落定后 onPause，空闲 30 秒销毁。
  */
 /** 全屏透明容器：触摸必须穿透，否则后台页盖住主界面、点击全被吃掉，像卡死。 */
 private class TouchThroughLayout(context: android.content.Context) : FrameLayout(context) {
@@ -37,7 +38,9 @@ private class TouchThroughLayout(context: android.content.Context) : FrameLayout
 
 object GroupWebViewPool : android.content.ComponentCallbacks2 {
     private const val MAX_POOL = 2
-    private const val IDLE_TIMEOUT_MS = 5 * 60_000L
+    private const val IDLE_TIMEOUT_MS = 30_000L
+    private const val BG_WIDTH_DP = 800
+    private const val BG_HEIGHT_DP = 1200
 
     private class Entry(val view: WebView) {
         @Volatile var lastUsedMs: Long = SystemClock.elapsedRealtime()
@@ -46,6 +49,9 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
         @Volatile var autoApprove: Boolean = false
         val lock = Semaphore(1)
         @Volatile var busy: Boolean = false
+        @Volatile var pendingRelease: Boolean = false
+        @Volatile var idleRunnable: Runnable? = null
+        val destroyed = java.util.concurrent.atomic.AtomicBoolean(false)
     }
 
     private val pool = ConcurrentHashMap<String, Entry>()
@@ -57,16 +63,26 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
     fun release(uuid: String) {
         val keys = pool.keys.filter { it.endsWith(":$uuid") }
         for (k in keys) {
-            pool.remove(k)?.let { entry ->
-                mainHandler.post { destroyEntry(entry) }
-            }
+            pool.remove(k)?.let { releaseEntry(it) }
         }
     }
 
     fun releaseAll() {
         val entries = pool.values.toList()
         pool.clear()
-        mainHandler.post { entries.forEach { destroyEntry(it) } }
+        entries.forEach { releaseEntry(it) }
+    }
+
+    /** busy 时延迟销毁：等当前 eval 落定（finally）或重试到期再销毁，不中途拆页。 */
+    private fun releaseEntry(entry: Entry, attempt: Int = 0) {
+        entry.pendingRelease = true
+        entry.idleRunnable?.let { idleHandler.removeCallbacks(it) }
+        entry.idleRunnable = null
+        if (!entry.busy || attempt >= 30) {
+            mainHandler.post { destroyEntry(entry) }
+            return
+        }
+        mainHandler.postDelayed({ releaseEntry(entry, attempt + 1) }, 1_000L)
     }
 
     private fun flushCookies(view: WebView) {
@@ -79,7 +95,11 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
     }
 
     private fun destroyEntry(entry: Entry) {
+        if (!entry.destroyed.compareAndSet(false, true)) return
+        entry.idleRunnable?.let { idleHandler.removeCallbacks(it) }
+        entry.idleRunnable = null
         runCatching {
+            // 销毁前先 flush 登录态落盘，再停加载/销毁。
             flushCookies(entry.view)
             val parent = entry.view.parent as? ViewGroup
             parent?.removeView(entry.view)
@@ -91,17 +111,27 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
 
     private val idleHandler = Handler(Looper.getMainLooper())
 
-    /** 空闲 90 秒销毁后台页（profile 登录态已落盘，重开只是重新加载），防内存常驻。 */
+    /** 空闲 30 秒销毁后台页（profile 登录态已落盘，重开只是重新加载），防内存常驻。
+     *  单例调度：重复调用先取消旧任务，不堆积多个定时器。 */
     private fun scheduleIdleDestroy(k: String, entry: Entry) {
-        idleHandler.postDelayed({
-            if (!entry.busy &&
-                SystemClock.elapsedRealtime() - entry.lastUsedMs >= 90_000L &&
-                pool.remove(k, entry)
-            ) {
-                CrashLog.log("GroupWebViewPool idle destroy $k")
-                destroyEntry(entry)
+        entry.idleRunnable?.let { idleHandler.removeCallbacks(it) }
+        val runnable = object : Runnable {
+            override fun run() {
+                if (entry.destroyed.get() || entry.pendingRelease) return
+                val idleMs = SystemClock.elapsedRealtime() - entry.lastUsedMs
+                if (entry.busy || idleMs < IDLE_TIMEOUT_MS) {
+                    // 还在忙/刚用过：顺延到真正空闲满 30 秒再判。
+                    idleHandler.postDelayed(this, (IDLE_TIMEOUT_MS - idleMs).coerceIn(1_000L, IDLE_TIMEOUT_MS))
+                    return
+                }
+                if (pool.remove(k, entry)) {
+                    CrashLog.log("GroupWebViewPool idle destroy $k")
+                    destroyEntry(entry)
+                }
             }
-        }, 95_000L)
+        }
+        entry.idleRunnable = runnable
+        idleHandler.postDelayed(runnable, IDLE_TIMEOUT_MS)
     }
 
     @Volatile private var callbacksRegistered = false
@@ -185,7 +215,16 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                 entry.autoApprove = autoApprove
                 entry.lastUsedMs = SystemClock.elapsedRealtime()
                 trimLocked(k)
-                val readyError = ensurePageReady(activity, entry, entryUrl, allowedHosts, timeoutMs)
+                mainHandler.post { runCatching { entry.view.onResume() } }
+                // poll 阶段跳过 ensurePageReady：任务上下文就在当前页，
+                // 每 2 秒轮询再等页面就绪只会把 poll 拖到超时/卡死；
+                // 页面若已刷新，poll 脚本自己会报任务上下文丢失。
+                val isPoll = script.contains("__maamGroupJobs")
+                val readyError = if (isPoll) {
+                    null
+                } else {
+                    ensurePageReady(activity, entry, entryUrl, allowedHosts, timeoutMs)
+                }
                 if (readyError != null) {
                     callback(null, currentUrl(entry), readyError)
                     return@execute
@@ -204,7 +243,17 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
             } finally {
                 entry.busy = false
                 entry.lock.release()
-                scheduleIdleDestroy(k, entry)
+                // 落定后暂停后台页（停 JS 定时器/渲染省电省内存），下次 eval 再 onResume。
+                mainHandler.post {
+                    flushCookies(entry.view)
+                    runCatching { entry.view.onPause() }
+                }
+                if (entry.pendingRelease) {
+                    pool.remove(k, entry)
+                    mainHandler.post { destroyEntry(entry) }
+                } else {
+                    scheduleIdleDestroy(k, entry)
+                }
             }
           } catch (t: Throwable) {
             // 池创建/锁等待等异常也不能让回调悬空或冒泡崩溃
@@ -262,8 +311,8 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                         .replace(Regex("Version/\\d+(?:\\.\\d+)*\\s+"), "")
                 }
                 // 必须 VISIBLE + 真实尺寸：INVISIBLE/1x1 容器会让页面 visibilityState=hidden、
-                // CSS 视口只有 ~120px，SPA 输入框不渲染或尺寸过小，群聊找不到输入框。
-                // 靠容器 alpha=0 隐藏，不挡触摸（容器不可点击、子视图不抢焦点）。
+                // CSS 视口过小，SPA 输入框不渲染，群聊找不到输入框。
+                // 固定约 800x1200dp 逻辑尺寸够渲染，靠容器 alpha=0 隐藏、不挡触摸。
                 wv.visibility = View.VISIBLE
                 wv.alpha = 0f
                 wv.isFocusable = false
@@ -291,7 +340,7 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                         val hosts = entryRef[0]?.allowedHosts ?: emptyList()
                         if (hosts.isEmpty()) return false
                         return !AccountSessionCoordinator.hostMatchesAllowed(request.url, hosts) &&
-                            !AccountSessionCoordinator.isGoogleOAuthHost(request.url)
+                            !AccountSessionCoordinator.isAuthHost(request.url)
                     }
 
                     override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
@@ -324,7 +373,13 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                 val entry = Entry(wv)
                 entryRef[0] = entry
                 attach(activity, wv)
-                created = entry
+                if (cancelled.get()) {
+                    // 等待方已超时放弃：刚建好的页立刻销毁，不能泄漏成无人管理的后台页。
+                    destroyEntry(entry)
+                    created = null
+                } else {
+                    created = entry
+                }
             } catch (t: Throwable) {
                 created = null
             } finally {
@@ -334,6 +389,9 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
         if (!latch.await(10, TimeUnit.SECONDS)) {
             cancelled.set(true)
             CrashLog.log("GroupWebViewPool createEntry timeout")
+            // 竞态：主线程可能刚建好还没来得及看 cancelled，这里兜底销毁。
+            created?.let { leaked -> mainHandler.post { destroyEntry(leaked) } }
+            created = null
             return null
         }
         return created
@@ -358,20 +416,19 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                 (parent.parent as? ViewGroup)?.removeView(parent)
                 parent.removeView(wv)
             }
+            // 固定逻辑尺寸约 800x1200dp：够 SPA 渲染聊天输入框，
+            // 不再全屏 MATCH_PARENT 占满屏合成/内存。
+            val density = activity.resources.displayMetrics.density
+            val widthPx = (BG_WIDTH_DP * density).toInt()
+            val heightPx = (BG_HEIGHT_DP * density).toInt()
             val container = TouchThroughLayout(activity)
-            container.layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            )
+            container.layoutParams = FrameLayout.LayoutParams(widthPx, heightPx)
             container.alpha = 0f
             container.isClickable = false
             container.isFocusable = false
             wv.isClickable = false
             wv.isLongClickable = false
-            wv.layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            )
+            wv.layoutParams = FrameLayout.LayoutParams(widthPx, heightPx)
             container.addView(wv)
             decor.addView(container)
         }
@@ -394,25 +451,29 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
             entry.pageReady = false
             mainHandler.post { runCatching { entry.view.loadUrl(entryUrl) } }
         }
-        val deadline = SystemClock.elapsedRealtime() + timeoutMs.coerceAtLeast(20_000L)
+        // deadline 用传入 timeout，不再 coerceAtLeast(20s) 放大，
+        // 否则短超时调用（poll 等）会被拖满 20 秒像卡死。
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs.coerceAtLeast(0L)
         var finishedAt = 0L
         while (SystemClock.elapsedRealtime() < deadline) {
             if (entry.pageReady) {
                 if (finishedAt == 0L) finishedAt = SystemClock.elapsedRealtime()
                 // 等 SPA 真正渲染出输入框/登录框再注入，不能只等 onPageFinished
+                val remainingMs = deadline - SystemClock.elapsedRealtime()
+                if (remainingMs <= 0) break
                 val probe = evalOnMain(
                     entry,
                     "(function(){try{var els=document.querySelectorAll('textarea,[contenteditable=\"true\"],[role=\"textbox\"],input[type=\"password\"],input[type=\"email\"]');" +
                         "for(var i=0;i<els.length;i++){var r=els[i].getBoundingClientRect();" +
                         "if(r.width>40&&r.height>12)return 'ui';}" +
                         "return document.readyState==='complete'?'complete':'loading';}catch(e){return 'err';}})()",
-                    3_000L,
+                    minOf(3_000L, remainingMs),
                 )
                 if (probe == "ui") return null
                 // 无输入框的页面（落地页等）等满 6 秒也放行，交给发送脚本判定登录态
                 if (SystemClock.elapsedRealtime() - finishedAt > 6_000L) return null
             }
-            Thread.sleep(300)
+            Thread.sleep(minOf(300L, (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)))
         }
         return "账号页面加载超时，请先打开该账号确认已登录"
     }
@@ -430,7 +491,7 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                 latch.countDown()
             }
         }
-        val ok = latch.await(timeoutMs.coerceAtLeast(5_000L), TimeUnit.MILLISECONDS)
+        val ok = latch.await(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
         return if (ok) result else null
     }
 

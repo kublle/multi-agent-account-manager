@@ -371,7 +371,11 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                     invoke.reject("系统 WebView 不支持 MULTI_PROFILE")
                     return@runOnUiThread
                 }
-                val cookieManager = ProfileStore.getInstance().getProfile(args.uuid)?.cookieManager
+                // 新账号 profile 可能还没创建（没打开过页面），getProfile 会返回 null
+                // 导致导入必失败；导入必须 getOrCreateProfile 先建隔离存储。
+                val cookieManager = runCatching {
+                    ProfileStore.getInstance().getOrCreateProfile(args.uuid).cookieManager
+                }.getOrNull()
                 if (cookieManager == null) {
                     invoke.reject("无法访问该账号的隔离 Cookie 存储")
                     return@runOnUiThread

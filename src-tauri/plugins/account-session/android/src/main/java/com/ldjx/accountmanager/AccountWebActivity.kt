@@ -647,25 +647,11 @@ class AccountWebActivity : AppCompatActivity() {
                 const isPrimary = isCustom
                   ? (matchesDomain(host, customHost) || matchesDomain(host, customBase))
                   : (host === 'muse.ai' || host.endsWith('.muse.ai') || host === 'app.hark.com' || host.endsWith('.hark.com'));
-                const isExternalLoginHost =
-                  host === 'meta.com' || host.endsWith('.meta.com') ||
-                  host === 'facebook.com' || host.endsWith('.facebook.com') ||
-                  host === 'appleid.apple.com' ||
-                  (isCustom && (
-                    matchesDomain(host, 'auth.openai.com') ||
-                    matchesDomain(host, 'auth0.openai.com') ||
-                    matchesDomain(host, 'accounts.anthropic.com') ||
-                    matchesDomain(host, 'accounts.x.ai') ||
-                    matchesDomain(host, 'login.microsoftonline.com') ||
-                    matchesDomain(host, 'login.live.com') ||
-                    matchesDomain(host, 'accounts.google.com') ||
-                    matchesDomain(host, 'github.com') ||
-                    matchesDomain(host, 'x.com') ||
-                    matchesDomain(host, 'qq.com') ||
-                    matchesDomain(host, 'weixin.qq.com') ||
-                    matchesDomain(host, '189.cn') ||
-                    matchesDomain(host, 'douyin.com')
-                  ));
+                // 与原生 AUTH_HOST_SUFFIXES 同一张第三方登录表（探针侧镜像）：
+                // 跳到这些域名说明正在登录，只报 loading，绝不判未登录。
+                const AUTH_DOMAINS = ['accounts.google.com','google.com','appleid.apple.com','idmsa.apple.com','login.microsoftonline.com','login.live.com','live.com','github.com','gitlab.com','auth.openai.com','auth0.openai.com','openai.com','anthropic.com','claude.ai','accounts.x.ai','x.ai','x.com','twitter.com','facebook.com','instagram.com','meta.com','meta.ai','qq.com','weixin.qq.com','wx.qq.com','open.weixin.qq.com','tencent.com','tencentcloud.com','qcloud.com','189.cn','chinatelecom.com.cn','teleai.com.cn','douyin.com','bytedance.com','snssdk.com','toutiao.com','zijieapi.com','byteimg.com','alipay.com','taobao.com','weibo.com','baidu.com','bilibili.com','kuaishou.com','jd.com','linkedin.com','discord.com','slack.com','auth0.com','okta.com'];
+                const isExternalLoginHost = AUTH_DOMAINS.some((d) => matchesDomain(host, d)) &&
+                  !(isCustom && matchesDomain(host, customHost));
                 const makeLoggedOut = () => {
                   window.__maamQuota = null;
                   window.__maamQuotaDetail = null;
@@ -696,14 +682,10 @@ class AccountWebActivity : AppCompatActivity() {
                 const bodyText = (document.body && document.body.innerText) || '';
                 const hasLoginCtaText = /登录或创建账户|Log in or sign up|Sign in to|登录以继续|通过 Google 继续|Continue with Google|通过 Apple 继续|Continue with Apple|使用邮箱继续|Continue with email|手机号登录|验证码登录/i.test(bodyText);
                 const isLoginPath = /^\/(login|log-in|signin|sign-in|sign_in|signup|sign-up|auth)\b/.test(path);
-                if (isExternalLoginHost && !(isCustom && matchesDomain(host, customHost))) {
-                  // 非 Muse/Hark 平台跳到 Google/GitHub/QQ 等第三方登录页，
+                if (isExternalLoginHost) {
+                  // 跳到 Google/GitHub/QQ/微信/189/抖音等第三方登录页，
                   // 说明爹地正在登录，不是账号已退出；只报 loading 保持原状态，
                   // 绝不据此判未登录（成员更不能因此被清出群聊）。
-                  if (isCustom) return makeLoading();
-                  if (isLoginPath || hasVisibleLoginInput()) {
-                    return makeLoggedOut();
-                  }
                   return makeLoading();
                 }
                 if (!isPrimary) {
@@ -948,13 +930,31 @@ class AccountWebActivity : AppCompatActivity() {
                   }
                 }
                 const av = extractAvatar();
+                let validEmail = '';
                 for (const c of candidates) {
                   const clean = c.toLowerCase();
                   if (!bad.test(clean) && !clean.endsWith('@example.com') && !clean.endsWith('@sentry.io')) {
-                    return JSON.stringify({ auth: true, loggedOut: false, typed, email: clean, avatar: av, quotaText: qText, quotaPct: qPct, quotaDetail: qDetailStr });
+                    validEmail = clean;
+                    break;
                   }
                 }
-                return JSON.stringify({ auth: true, loggedOut: false, typed, email: '', avatar: av, quotaText: qText, quotaPct: qPct, quotaDetail: qDetailStr });
+                // 正证据判定：没有正证据绝不报已登录（落地页/空白页/游客页
+                // 以前会被误判 auth:true），只报 loading 保持原状态，
+                // 也绝不因此判退出。正证据任一成立即可：
+                // 1) 页面/API 抓到有效邮箱；2) 额度明细已同步到（接口已鉴权）；
+                // 3) 账号区证据（退出登录/个人中心/账号设置等可见文案）；
+                // 4) 聊天输入框可见且无登录输入框/登录文案（游客页通常带登录入口）。
+                const hasAccountEvidence = /退出登录|注销登录|个人中心|我的账号|账号设置|账户设置|log\s*out|sign\s*out|account settings/i.test(bodyText);
+                const hasQuotaEvidence = Boolean(qDetailStr) || Boolean(window.__maamApiEmail);
+                const composerEvidence = hasChatComposer && !hasVisibleLoginInput() && !hasLoginCtaText;
+                const avatarEvidence = Boolean(av) && Array.from(document.querySelectorAll('[aria-label*="账号"],[aria-label*="账户"],[aria-label*="account" i],[aria-label*="profile" i],[data-testid*="account" i],[data-testid*="profile" i]')).some((el) => {
+                  const r = el.getBoundingClientRect();
+                  return r.width > 12 && r.height > 12;
+                });
+                if (!validEmail && !hasQuotaEvidence && !hasAccountEvidence && !composerEvidence && !avatarEvidence) {
+                  return makeLoading();
+                }
+                return JSON.stringify({ auth: true, loggedOut: false, typed, email: validEmail, avatar: av, quotaText: qText, quotaPct: qPct, quotaDetail: qDetailStr });
               } catch (_) {
                 return JSON.stringify({ auth: false, loggedOut: false, typed: '', email: '' });
               }
@@ -1423,18 +1423,25 @@ class AccountWebActivity : AppCompatActivity() {
                     ""
                 }
                 val uri = Uri.parse(url)
-                if (boundName != spec.uuid ||
-                    !(AccountSessionCoordinator.hostMatchesAllowed(uri, spec.allowedHosts) ||
-                        AccountSessionCoordinator.isAuthHost(uri))
-                ) {
+                if (boundName != spec.uuid) {
                     AccountSessionCoordinator.emitSessionFailed(
                         spec.switchSeq,
                         spec.viewInstanceId,
-                        "顶层页面来源或资料归属核验未通过，已回退管理页",
+                        "顶层页面资料归属核验未通过，已回退管理页",
                     )
                     closeAndFinishFromManager()
                     return
                 }
+                if (!(AccountSessionCoordinator.hostMatchesAllowed(uri, spec.allowedHosts) ||
+                        AccountSessionCoordinator.isAuthHost(uri))
+                ) {
+                    // 登录域名/未知域名 commit 不关会话：页面先留着让爹地登录或返回，
+                    // 只是不把该页当已核验会话揭示。关会话会把正在登录的账号踢回管理页。
+                    committedAuthority = null
+                    flushProfileCookies(view)
+                    return
+                }
+                flushProfileCookies(view)
 
                 committedAuthority = if (mainLoadFailed) null else uri.encodedAuthority
                 AccountSessionCoordinator.emitPageCommitVisible(spec, url)
@@ -1442,6 +1449,8 @@ class AccountWebActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView, url: String?) {
                 if (!ownsMainView(view, spec)) return
+                // 前台登录落盘：每页加载完立刻 flush，登录跳转后进程被杀也不丢 cookie。
+                flushProfileCookies(view)
                 runCatching { view.evaluateJavascript(AppBannerGuardScript.SCRIPT, null) }
                 val runnable = identityProbeRunnable
                 if (runnable != null && mainInputEnabled &&
@@ -1646,6 +1655,12 @@ class AccountWebActivity : AppCompatActivity() {
                 popupInputEnabled = true
             }
 
+            override fun onPageFinished(view: WebView, url: String?) {
+                if (view !== popupWebView) return
+                flushProfileCookies(view)
+                runCatching { view.evaluateJavascript(AppBannerGuardScript.SCRIPT, null) }
+            }
+
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                 if (view === popupWebView) destroyPopupWebView()
                 return true
@@ -1727,11 +1742,20 @@ class AccountWebActivity : AppCompatActivity() {
         val probeScript = buildProbeScript(spec)
         var consecutiveLoggedOut = 0
         var loggedOutReported = false
+        var wasAuth = false
+        var probeTicks = 0
         val task = object : Runnable {
             override fun run() {
                 if (!AccountSessionCoordinator.isCurrent(spec.switchSeq, spec.viewInstanceId)) {
                     stopIdentityProbeLoop()
                     return
+                }
+                // 低频周期 flush（探针约 4.5s 一轮，每 7 轮约 30s 落盘一次），
+                // 长时间停留在已登录页时 cookie 也不只躺在内存里。
+                probeTicks += 1
+                if (probeTicks % 7 == 0) {
+                    flushProfileCookies(mainWebView)
+                    flushProfileCookies(popupWebView)
                 }
                 val popup = popupWebView
                 popup?.evaluateJavascript(probeScript) { raw ->
@@ -1741,6 +1765,7 @@ class AccountWebActivity : AppCompatActivity() {
                         if (parsed.typed.isNotEmpty()) {
                             capturedIdentityHint = parsed.typed
                         }
+                        if (parsed.auth) flushProfileCookies(popup)
                     }
                 }
                 mainWebView?.evaluateJavascript(probeScript) { raw ->
@@ -1752,6 +1777,9 @@ class AccountWebActivity : AppCompatActivity() {
                             capturedIdentityHint = parsed.typed
                         }
                         if (parsed.auth) {
+                            // 探针 auth 由假变真 = 刚登录成功，立刻 flush 落盘。
+                            if (!wasAuth) flushProfileCookies(mainWebView)
+                            wasAuth = true
                             consecutiveLoggedOut = 0
                             probeAwaitingConfirm = false
                             loggedOutReported = false
@@ -1765,6 +1793,7 @@ class AccountWebActivity : AppCompatActivity() {
                                 parsed.quotaDetailJson.ifEmpty { null },
                             )
                         } else if (parsed.loggedOut) {
+                            wasAuth = false
                             consecutiveLoggedOut += 1
                             if (consecutiveLoggedOut == 1) {
                                 probeAwaitingConfirm = true
@@ -1841,6 +1870,8 @@ class AccountWebActivity : AppCompatActivity() {
         popupOverlayRoot.visibility = View.GONE
         popupDomainLabel.text = ""
         popupWebContainer.removeAllViews()
+        // 弹窗销毁前 flush：第三方登录刚写下的 cookie 必须先落盘再拆页。
+        flushProfileCookies(popup)
         popup?.setDownloadListener(null)
         popup?.removeJavascriptInterface(ANDROID_DOWNLOAD_BRIDGE_NAME)
         popup?.destroy()
@@ -1974,7 +2005,8 @@ class AccountWebActivity : AppCompatActivity() {
         }
         if (raw.startsWith("blob:https://", ignoreCase = true)) {
             val innerUri = runCatching { Uri.parse(raw.substring(5)) }.getOrNull()
-            val allowed = AccountSessionCoordinator.hostMatchesAllowed(innerUri, spec.allowedHosts)
+            val allowed = AccountSessionCoordinator.hostMatchesAllowed(innerUri, spec.allowedHosts) ||
+                AccountSessionCoordinator.isAuthHost(innerUri)
             if (!allowed && isPopup) destroyPopupWebView()
             return !allowed
         }
@@ -1990,8 +2022,10 @@ class AccountWebActivity : AppCompatActivity() {
             )
             return true
         }
+        // 主框架与弹窗共用同一张第三方登录放行表：主框架跳 QQ/微信/189/
+        // 抖音/腾讯/Anthropic 等登录域名不能被拦（以前只放弹窗，主框架登录必断）。
         val allowed = AccountSessionCoordinator.hostMatchesAllowed(uri, spec.allowedHosts) ||
-            (isPopup && AccountSessionCoordinator.isAuthHost(uri))
+            AccountSessionCoordinator.isAuthHost(uri)
         if (!allowed && isPopup) {
             destroyPopupWebView()
         }

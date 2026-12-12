@@ -287,6 +287,8 @@ where
     return Ok(reply);
   }
 
+  // 流式总 deadline 180 秒：慢速涓流也不能无限占用成员槽位
+  let stream_deadline = Instant::now() + Duration::from_secs(180);
   let mut accumulated = String::new();
   let mut line_buf: Vec<u8> = Vec::new();
   let mut raw_fallback: Vec<u8> = Vec::new();
@@ -297,6 +299,9 @@ where
     .await
     .map_err(|e| format!("流式读取 API 响应中断: {e}"))?
   {
+    if Instant::now() >= stream_deadline {
+      return Err("模型 API 流式回复超时（180 秒）".to_string());
+    }
     if raw_fallback.len() < 16384 {
       let take = (16384 - raw_fallback.len()).min(chunk.len());
       raw_fallback.extend_from_slice(&chunk[..take]);

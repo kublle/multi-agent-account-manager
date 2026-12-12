@@ -146,22 +146,44 @@ object AccountSessionCoordinator {
         }
     }
 
+    /**
+     * 第三方登录放行表：主框架、弹窗、后台池、commit 校验共用同一份。
+     * 各平台登录常跳 QQ/微信/189/抖音/腾讯/Anthropic 等域名，漏放行会把
+     * 登录页拦掉甚至关掉会话。按域名后缀匹配（子域名自动覆盖）。
+     */
+    val AUTH_HOST_SUFFIXES = listOf(
+        // Google / Apple / Microsoft / GitHub
+        "accounts.google.com", "google.com", "appleid.apple.com", "idmsa.apple.com",
+        "login.microsoftonline.com", "login.live.com", "live.com", "github.com",
+        "gitlab.com",
+        // OpenAI / Anthropic / xAI / X
+        "auth.openai.com", "auth0.openai.com", "openai.com",
+        "anthropic.com", "claude.ai", "accounts.x.ai", "x.ai",
+        "x.com", "twitter.com",
+        // Meta
+        "facebook.com", "instagram.com", "meta.com", "meta.ai",
+        // QQ / 微信 / 腾讯（WorkBuddy、DeepSeek 等常用）
+        "qq.com", "weixin.qq.com", "wx.qq.com", "open.weixin.qq.com",
+        "tencent.com", "tencentcloud.com", "qcloud.com",
+        // 189 / 中国电信（星辰超级智能体）
+        "189.cn", "chinatelecom.com.cn", "teleai.com.cn",
+        // 抖音 / 字节（豆包、小豆）
+        "douyin.com", "bytedance.com", "snssdk.com", "toutiao.com",
+        "zijieapi.com", "byteimg.com",
+        // 其它常见第三方登录
+        "alipay.com", "taobao.com", "weibo.com", "baidu.com",
+        "bilibili.com", "kuaishou.com", "jd.com",
+        "linkedin.com", "discord.com", "slack.com", "auth0.com", "okta.com",
+    )
+
     fun isAuthHost(uri: Uri?): Boolean {
         if (uri == null || !uri.scheme.equals("https", ignoreCase = true)) return false
         val host = uri.host?.lowercase() ?: return false
-        val authSuffixes = listOf(
-            "accounts.google.com", "appleid.apple.com", "login.microsoftonline.com",
-            "login.live.com", "github.com", "auth.openai.com", "accounts.x.ai",
-            "x.com", "twitter.com", "facebook.com", "www.facebook.com",
-        )
-        return authSuffixes.any { host == it || host.endsWith(".$it") }
+        return AUTH_HOST_SUFFIXES.any { host == it || host.endsWith(".$it") }
     }
 
-    fun isGoogleOAuthHost(uri: Uri?): Boolean {
-        if (uri == null) return false
-        val host = uri.host?.lowercase() ?: return false
-        return host == "accounts.google.com" || host.endsWith(".accounts.google.com")
-    }
+    /** 兼容旧调用：等同完整第三方登录放行表，不再只放 Google。 */
+    fun isGoogleOAuthHost(uri: Uri?): Boolean = isAuthHost(uri)
 
     fun emitPageCommitVisible(spec: AndroidAccountSessionSpec, url: String) {
         val ch = synchronized(lock) {

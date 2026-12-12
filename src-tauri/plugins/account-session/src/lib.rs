@@ -13,6 +13,57 @@ tauri::ios_plugin_binding!(init_plugin_account_session);
 #[cfg(mobile)]
 pub struct MobileSessionBridge<R: Runtime>(pub PluginHandle<R>);
 
+/// 桥接调用超时兜底：原生层不回包时强制返回错误，绝不无限挂起。
+/// 插件 crate 没有 tokio 依赖，用 std 线程定时唤醒实现等价 timeout。
+#[cfg(mobile)]
+struct BridgeTimeout<F> {
+  fut: std::pin::Pin<Box<F>>,
+  deadline: std::time::Instant,
+  timer_started: bool,
+}
+
+#[cfg(mobile)]
+impl<F: std::future::Future> std::future::Future for BridgeTimeout<F> {
+  type Output = Result<F::Output, ()>;
+
+  fn poll(
+    mut self: std::pin::Pin<&mut Self>,
+    cx: &mut std::task::Context<'_>,
+  ) -> std::task::Poll<Self::Output> {
+    if let std::task::Poll::Ready(out) = self.fut.as_mut().poll(cx) {
+      return std::task::Poll::Ready(Ok(out));
+    }
+    let now = std::time::Instant::now();
+    if now >= self.deadline {
+      return std::task::Poll::Ready(Err(()));
+    }
+    if !self.timer_started {
+      self.timer_started = true;
+      let waker = cx.waker().clone();
+      let remaining = self.deadline.saturating_duration_since(now);
+      std::thread::spawn(move || {
+        std::thread::sleep(remaining);
+        waker.wake();
+      });
+    }
+    std::task::Poll::Pending
+  }
+}
+
+#[cfg(mobile)]
+async fn with_bridge_timeout<F: std::future::Future>(
+  timeout: std::time::Duration,
+  fut: F,
+) -> Result<F::Output, String> {
+  BridgeTimeout {
+    fut: Box::pin(fut),
+    deadline: std::time::Instant::now() + timeout,
+    timer_started: false,
+  }
+  .await
+  .map_err(|_| format!("原生桥接调用超时（{} 秒）", timeout.as_secs()))
+}
+
 #[cfg(mobile)]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -289,14 +340,16 @@ pub async fn export_profile_cookies(
   urls: Vec<String>,
 ) -> Result<Vec<MobileExportedCookie>, String> {
   let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
-  let resp: MobileExportCookiesResponse = bridge
-    .0
-    .run_mobile_plugin_async(
+  // 基础超时 30 秒 + 5 秒兜底：原生层不回包也不能挂死调用方
+  let resp: MobileExportCookiesResponse = with_bridge_timeout(
+    std::time::Duration::from_secs(35),
+    bridge.0.run_mobile_plugin_async(
       "exportProfileCookies",
       serde_json::json!({ "uuid": uuid, "allowedHosts": allowed_hosts, "urls": urls }),
-    )
-    .await
-    .map_err(|e| e.to_string())?;
+    ),
+  )
+  .await?
+  .map_err(|e| e.to_string())?;
   Ok(resp.cookies)
 }
 
@@ -423,9 +476,10 @@ pub async fn group_webview_eval(
   auto_approve: bool,
 ) -> Result<GroupWebviewEvalResponse, String> {
   let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
-  bridge
-    .0
-    .run_mobile_plugin_async(
+  // timeout_ms + 5 秒兜底：脚本超时后原生层若不回包，Rust 侧强制返回
+  with_bridge_timeout(
+    std::time::Duration::from_millis(timeout_ms.saturating_add(5_000)),
+    bridge.0.run_mobile_plugin_async(
       "groupWebviewEval",
       serde_json::json!({
         "providerId": provider_id,
@@ -436,9 +490,10 @@ pub async fn group_webview_eval(
         "timeoutMs": timeout_ms,
         "autoApprove": auto_approve,
       }),
-    )
-    .await
-    .map_err(|e| e.to_string())
+    ),
+  )
+  .await?
+  .map_err(|e| e.to_string())
 }
 
 #[cfg(target_os = "android")]
