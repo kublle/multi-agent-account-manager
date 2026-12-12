@@ -60,6 +60,7 @@ const PLATFORM_PRESETS: Array<{ id: string; label: string; entryUrl: string }> =
   { id: "chatgpt", label: "ChatGPT", entryUrl: "https://chatgpt.com/" },
   { id: "grok", label: "Grok", entryUrl: "https://grok.com/" },
   { id: "doubao", label: "豆包 Doubao", entryUrl: "https://www.doubao.com/chat/" },
+  { id: "xiaodou", label: "小豆", entryUrl: "" },
   { id: "deepseek", label: "DeepSeek", entryUrl: "https://chat.deepseek.com/" },
   { id: "deepseek-harness", label: "DeepSeek Harness", entryUrl: "" },
   { id: "gemini", label: "Gemini", entryUrl: "https://gemini.google.com/" },
