@@ -1295,28 +1295,22 @@ class AccountWebActivity : AppCompatActivity() {
             return
         }
 
+        // v0.3.1 同步账号打开崩溃修复：WebView 构造/Profile 绑定/配置/挂载/加载
+        // 全程包在 try 里。旧代码只包 Profile 绑定，构造或配置抛异常（如同步账号
+        // 的 profile 目录异常）会直接崩掉应用；现在统一回收并回管理页报错。
         val cached = RecentAccountPages.take(this, spec)
-        val wv = cached ?: WebView(MutableContextWrapper(applicationContext))
+        var pendingWebView: WebView? = cached
         try {
-            if (cached == null) WebViewCompat.setProfile(wv, spec.uuid)
-            val actualProfile = WebViewCompat.getProfile(wv).name
-            if (actualProfile != spec.uuid) {
-                wv.destroy()
-                AccountSessionCoordinator.emitSessionFailed(
-                    spec.switchSeq,
-                    spec.viewInstanceId,
-                    "Android WebView Profile 核对不匹配，已阻止加载",
-                )
-                closingFromManager = true
-                finish()
-                return
-            }
-        } catch (t: Throwable) {
+        val wv = cached ?: WebView(MutableContextWrapper(applicationContext))
+        pendingWebView = wv
+        if (cached == null) WebViewCompat.setProfile(wv, spec.uuid)
+        val actualProfile = WebViewCompat.getProfile(wv).name
+        if (actualProfile != spec.uuid) {
             wv.destroy()
             AccountSessionCoordinator.emitSessionFailed(
                 spec.switchSeq,
                 spec.viewInstanceId,
-                "绑定 Android WebView Profile 失败: ${t.message ?: "unknown"}",
+                "Android WebView Profile 核对不匹配，已阻止加载",
             )
             closingFromManager = true
             finish()
@@ -1483,6 +1477,8 @@ class AccountWebActivity : AppCompatActivity() {
             ),
         )
         val restoredUrl = cached?.url
+        // 缓存页复用时 document-start 脚本不会重跑，手动补注入自动审批 watcher/标志
+        runCatching { wv.evaluateJavascript(AutoApproveScript.script(spec.autoApprove), null) }
         if (restoredUrl == null) {
             wv.loadUrl(spec.entryUrl)
         } else {
@@ -1490,8 +1486,25 @@ class AccountWebActivity : AppCompatActivity() {
                 wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
             }
             wv.onResume()
+            // v0.6.1：恢复缓存页也要补注入时区脚本，否则时区覆盖在复用页失效
+            spec.timezoneInitScript?.takeIf { it.isNotBlank() }?.let { tzScript ->
+                wv.evaluateJavascript(tzScript, null)
+            }
             committedAuthority = Uri.parse(restoredUrl).encodedAuthority
             AccountSessionCoordinator.emitPageCommitVisible(spec, restoredUrl)
+        }
+        } catch (t: Throwable) {
+            mainWebView = null
+            mainWebContainer.removeAllViews()
+            runCatching { pendingWebView?.destroy() }
+            AccountSessionCoordinator.emitSessionFailed(
+                spec.switchSeq,
+                spec.viewInstanceId,
+                "打开 Android WebView 会话失败: ${t.message ?: t.javaClass.simpleName}",
+            )
+            closingFromManager = true
+            finish()
+            return
         }
     }
 
@@ -1868,6 +1881,15 @@ class AccountWebActivity : AppCompatActivity() {
                             setOf("*"),
                         )
                     }
+                }
+            }
+            if (!isPopup && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                runCatching {
+                    WebViewCompat.addDocumentStartJavaScript(
+                        wv,
+                        AutoApproveScript.script(spec.autoApprove),
+                        setOf("*"),
+                    )
                 }
             }
         }

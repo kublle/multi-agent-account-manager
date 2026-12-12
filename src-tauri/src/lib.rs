@@ -273,11 +273,20 @@ async fn export_sync_bundle(
   mgr: State<'_, Arc<SessionManager>>,
   webview: tauri::Webview,
   passphrase: String,
+  include_proxy: Option<bool>,
+  selected_accounts: Option<Vec<String>>,
 ) -> Result<ExportSyncBundleResponse, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以导出同步备份".to_string());
   }
-  mgr.export_sync_bundle(&app, passphrase).await
+  mgr
+    .export_sync_bundle(
+      &app,
+      passphrase,
+      include_proxy.unwrap_or(false),
+      selected_accounts,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -287,11 +296,14 @@ async fn import_sync_bundle(
   webview: tauri::Webview,
   bundle_json: String,
   passphrase: String,
+  include_proxy: Option<bool>,
 ) -> Result<ImportSyncBundleResponse, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以导入同步备份".to_string());
   }
-  mgr.import_sync_bundle(&app, bundle_json, passphrase).await
+  mgr
+    .import_sync_bundle(&app, bundle_json, passphrase, include_proxy.unwrap_or(false))
+    .await
 }
 
 #[tauri::command]
@@ -300,11 +312,20 @@ async fn start_lan_sync_share(
   mgr: State<'_, Arc<SessionManager>>,
   webview: tauri::Webview,
   passphrase: Option<String>,
+  include_proxy: Option<bool>,
+  selected_accounts: Option<Vec<String>>,
 ) -> Result<LanSyncShareInfo, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以开启局域网同步".to_string());
   }
-  mgr.start_lan_sync_share(&app, passphrase).await
+  mgr
+    .start_lan_sync_share(
+      &app,
+      passphrase,
+      include_proxy.unwrap_or(false),
+      selected_accounts,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -313,11 +334,20 @@ async fn start_relay_sync_share(
   mgr: State<'_, Arc<SessionManager>>,
   webview: tauri::Webview,
   relay_url: Option<String>,
+  include_proxy: Option<bool>,
+  selected_accounts: Option<Vec<String>>,
 ) -> Result<LanSyncShareInfo, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以开启加密中转同步".to_string());
   }
-  mgr.start_relay_sync_share(&app, relay_url).await
+  mgr
+    .start_relay_sync_share(
+      &app,
+      relay_url,
+      include_proxy.unwrap_or(false),
+      selected_accounts,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -339,11 +369,14 @@ async fn pull_lan_sync_share(
   webview: tauri::Webview,
   address: String,
   passphrase: String,
+  include_proxy: Option<bool>,
 ) -> Result<ImportSyncBundleResponse, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以拉取局域网同步".to_string());
   }
-  mgr.pull_lan_sync_share(&app, address, passphrase).await
+  mgr
+    .pull_lan_sync_share(&app, address, passphrase, include_proxy.unwrap_or(false))
+    .await
 }
 
 #[tauri::command]

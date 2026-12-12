@@ -8,7 +8,12 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
+import android.os.SystemClock
 import android.provider.Settings
+import android.webkit.WebView
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.core.content.FileProvider
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
@@ -49,6 +54,7 @@ class OpenSessionArgs {
     var switchSeq: Long = 0L
     var viewInstanceId: Long = 0L
     var isColdStart: Boolean = false
+    var autoApprove: Boolean = false
 }
 
 @InvokeArg
@@ -115,6 +121,7 @@ class GroupWebviewEvalArgs {
     var allowedHosts: Array<String> = emptyArray()
     var script: String = ""
     var timeoutMs: Long = 30000L
+    var autoApprove: Boolean = false
 }
 
 @InvokeArg
@@ -137,6 +144,50 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Volatile
     private var lastDownloadedPath: String? = null
+
+    @Volatile
+    private var lastBackPressMs: Long = 0L
+
+    @Volatile
+    private var backCallbackInstalled: Boolean = false
+
+    /**
+     * 逐级返回（上游 v0.6.1）：主界面先问前端 __maamHandleAndroidBack
+     * （关菜单/弹窗/群聊工具栏/回群列表等逐级处理），前端不处理时
+     * 双击返回才退到后台，避免在群聊页一按返回直接退出应用。
+     */
+    override fun load(webView: WebView) {
+        if (backCallbackInstalled) return
+        val compActivity = activity as? ComponentActivity ?: return
+        backCallbackInstalled = true
+        activity.runOnUiThread {
+            compActivity.onBackPressedDispatcher.addCallback(
+                compActivity,
+                object : OnBackPressedCallback(true) {
+                    override fun handleOnBackPressed() {
+                        webView.evaluateJavascript(
+                            "(function(){ try { return typeof window.__maamHandleAndroidBack === 'function' ? Boolean(window.__maamHandleAndroidBack()) : false; } catch (_) { return false; } })()"
+                        ) { result ->
+                            if (result != "true") {
+                                val now = SystemClock.elapsedRealtime()
+                                if (lastBackPressMs > 0L && now - lastBackPressMs <= 2000L) {
+                                    lastBackPressMs = 0L
+                                    activity.moveTaskToBack(true)
+                                } else {
+                                    lastBackPressMs = now
+                                    Toast.makeText(
+                                        activity,
+                                        "再按一次返回退出应用",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        }
+                    }
+                }
+            )
+        }
+    }
 
     @Command
     fun subscribeEvents(invoke: Invoke) {
@@ -169,49 +220,60 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun openAccountSession(invoke: Invoke) {
-        val args = invoke.parseArgs(OpenSessionArgs::class.java)
-        activity.runOnUiThread {
-            if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                invoke.reject("系统 WebView 不支持 MULTI_PROFILE")
-                return@runOnUiThread
-            }
-            if (args.isColdStart) {
-                val allNames = ProfileStore.getInstance().allProfileNames
-                if (!allNames.contains(args.uuid)) {
-                    invoke.reject("已提交账号的 Profile 不存在")
-                    return@runOnUiThread
+        // v0.3.1 同步账号打开崩溃修复：参数解析/建会话任何异常都 reject 回前端，
+        // 不能让异常冒泡到 UI 线程把整个应用带崩（同步来的账号字段更易触发）。
+        try {
+            val args = invoke.parseArgs(OpenSessionArgs::class.java)
+            activity.runOnUiThread {
+                try {
+                    if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                        invoke.reject("系统 WebView 不支持 MULTI_PROFILE")
+                        return@runOnUiThread
+                    }
+                    if (args.isColdStart) {
+                        val allNames = ProfileStore.getInstance().allProfileNames
+                        if (!allNames.contains(args.uuid)) {
+                            invoke.reject("已提交账号的 Profile 不存在")
+                            return@runOnUiThread
+                        }
+                    }
+
+                    val spec = AndroidAccountSessionSpec(
+                        providerId = args.providerId,
+                        providerName = args.providerName,
+                        uuid = args.uuid,
+                        alias = args.alias,
+                        autoAlias = args.autoAlias,
+                        entryUrl = args.entryUrl,
+                        allowedHosts = args.allowedHosts.toList(),
+                        timezone = args.timezone,
+                        timezoneInitScript = args.timezoneInitScript,
+                        switchSeq = args.switchSeq,
+                        viewInstanceId = args.viewInstanceId,
+                        isColdStart = args.isColdStart,
+                        autoApprove = args.autoApprove,
+                    )
+
+                    val existing = AccountSessionCoordinator.beginSession(spec)
+                    if (!AccountSessionCoordinator.isCurrent(spec.switchSeq, spec.viewInstanceId)) {
+                        invoke.reject("切换请求已过期")
+                        return@runOnUiThread
+                    }
+                    if (existing != null && !existing.isFinishing && !existing.isDestroyed) {
+                        existing.bindSessionSpec(spec)
+                    } else {
+                        val intent = Intent(activity, AccountWebActivity::class.java).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        }
+                        activity.startActivity(intent)
+                    }
+                    invoke.resolve(JSObject())
+                } catch (t: Throwable) {
+                    invoke.reject("打开账号会话失败: ${t.message ?: t.javaClass.simpleName}")
                 }
             }
-
-            val spec = AndroidAccountSessionSpec(
-                providerId = args.providerId,
-                providerName = args.providerName,
-                uuid = args.uuid,
-                alias = args.alias,
-                autoAlias = args.autoAlias,
-                entryUrl = args.entryUrl,
-                allowedHosts = args.allowedHosts.toList(),
-                timezone = args.timezone,
-                timezoneInitScript = args.timezoneInitScript,
-                switchSeq = args.switchSeq,
-                viewInstanceId = args.viewInstanceId,
-                isColdStart = args.isColdStart,
-            )
-
-            val existing = AccountSessionCoordinator.beginSession(spec)
-            if (!AccountSessionCoordinator.isCurrent(spec.switchSeq, spec.viewInstanceId)) {
-                invoke.reject("切换请求已过期")
-                return@runOnUiThread
-            }
-            if (existing != null && !existing.isFinishing && !existing.isDestroyed) {
-                existing.bindSessionSpec(spec)
-            } else {
-                val intent = Intent(activity, AccountWebActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                }
-                activity.startActivity(intent)
-            }
-            invoke.resolve(JSObject())
+        } catch (t: Throwable) {
+            invoke.reject("打开账号会话失败: ${t.message ?: t.javaClass.simpleName}")
         }
     }
 
@@ -768,7 +830,12 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun groupWebviewEval(invoke: Invoke) {
-        val args = invoke.parseArgs(GroupWebviewEvalArgs::class.java)
+        val args = try {
+            invoke.parseArgs(GroupWebviewEvalArgs::class.java)
+        } catch (t: Throwable) {
+            invoke.reject("群聊脚本参数解析失败: ${t.message ?: t.javaClass.simpleName}")
+            return
+        }
         GroupWebViewPool.eval(
             activity = activity,
             providerId = args.providerId,
@@ -777,6 +844,7 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
             allowedHosts = args.allowedHosts.toList(),
             script = args.script,
             timeoutMs = args.timeoutMs,
+            autoApprove = args.autoApprove,
         ) { result, url, error ->
             if (error != null) {
                 invoke.reject(error)

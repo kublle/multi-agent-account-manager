@@ -145,6 +145,8 @@ type ModalMode =
       fileImportPassDraft: string;
       fileImportBusy?: boolean;
       importSummary?: SyncImportSummary | null;
+      includeProxy: boolean;
+      selectedAccountKeys: string[] | null;
       copyHint?: string;
       error?: string;
     }
@@ -1374,6 +1376,23 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
     const isRelayActive = shareInfo?.mode === "relay";
     const exportRes = modal.fileExportResult;
     const summary = modal.importSummary;
+    const allAccounts = state.accounts;
+    const selectedKeys = modal.selectedAccountKeys;
+    const accountSelectHtml = `
+          <div class="sync-section">
+            <div class="sync-section-title">同步范围（勾选账号，默认全部）</div>
+            <label class="sync-relay-toggle">
+              <input id="sync-include-proxy" type="checkbox" ${modal.includeProxy ? "checked" : ""} ${busyAny ? "disabled" : ""} />
+              <span>同步代理配置（默认关闭）</span>
+            </label>
+            <div class="sync-account-select">
+              ${allAccounts.map((a) => {
+                const key = `${a.providerId}:${a.uuid}`;
+                const checked = selectedKeys === null || selectedKeys.includes(key);
+                return `<label class="sync-account-item"><input type="checkbox" data-sync-account-key="${escapeHtml(key)}" ${checked ? "checked" : ""} ${busyAny ? "disabled" : ""} /><span>${escapeHtml(a.alias)}</span><span class="sync-account-provider">${escapeHtml(a.providerId)}</span></label>`;
+              }).join("") || '<div class="modal-hint">暂无账号</div>'}
+            </div>
+          </div>`;
     const tabBody =
       modal.tab === "lan"
         ? `
@@ -1478,6 +1497,7 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
             <button id="sync-tab-lan" class="sync-tab-btn ${modal.tab === "lan" ? "active" : ""}" type="button" ${busyAny ? "disabled" : ""}>扫码 / 局域网</button>
             <button id="sync-tab-file" class="sync-tab-btn ${modal.tab === "file" ? "active" : ""}" type="button" ${busyAny ? "disabled" : ""}>加密备份文件</button>
           </div>
+          ${accountSelectHtml}
           ${tabBody}
           ${
             summary
@@ -1563,6 +1583,213 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
             </div>
             ${state.globalShortcutError && !modal.error ? `<div class="modal-hint error-hint">${escapeHtml(state.globalShortcutError)}</div>` : `<div class="modal-hint">在任意应用中按下快捷键即可显示或隐藏主窗口；托盘菜单可完全退出。</div>`}
           </div>
+          <details class="about-license">
+            <summary>关于 / 许可</summary>
+            <div class="modal-hint">BOT群 基于开源项目 multi-agent-account-manager（叠号，作者 ldjx7）修改，遵循 Apache License 2.0。原项目归属与许可声明保留如下：</div>
+            <pre class="license-text">                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
+
+   APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+   Copyright 2026 ldjx7
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+
+</pre>
+          </details>
           ${modal.error ? `<div id="modal-error-box" class="update-error-box" role="alert">${escapeHtml(modal.error)}</div>` : ""}
           <div class="modal-footer">
             <button id="modal-cancel-btn" class="btn" type="button" ${saving ? "disabled" : ""}>取消</button>
@@ -2224,7 +2451,7 @@ function renderMiddleContent(state: ManagerSnapshot, provider: ProviderInfo): st
             : acc.autoAlias
               ? "尚未登录，点击前往登录"
               : "登录已失效，点击重新登录";
-          compactSubHtml = `<div class="account-sub auth-logged-out"><span class="auth-dot-inline"></span><span class="quota-label-text">${loginHint}</span></div>`;
+          compactSubHtml = `<div class="account-sub auth-logged-out"><span class="auth-dot-inline"></span><span class="quota-label-text">${loginHint}</span><button class="inline-relogin-btn" data-remove-uuid="${escapeHtml(acc.uuid)}" type="button">删除失效账号</button></div>`;
         } else if (hasPageError) {
           compactSubHtml = `<div class="account-sub auth-page-error"><span class="auth-dot-inline error"></span><span class="quota-label-text">${escapeHtml(pageError!)}</span><button class="inline-relogin-btn" data-relogin-uuid="${escapeHtml(acc.uuid)}" type="button">清理重登</button></div>`;
         } else if (!hasDetail) {
@@ -4096,6 +4323,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       fileImportJsonDraft: "",
       fileImportPassDraft: "",
       importSummary: null,
+      includeProxy: false,
+      selectedAccountKeys: null,
     });
   });
 
@@ -4107,6 +4336,22 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     render();
   });
 
+  document.querySelector<HTMLInputElement>("#sync-include-proxy")?.addEventListener("change", (ev) => {
+    if (modal.kind !== "sync") return;
+    modal.includeProxy = Boolean((ev.currentTarget as HTMLInputElement).checked);
+    render();
+  });
+  document.querySelectorAll<HTMLInputElement>("[data-sync-account-key]").forEach((el) => {
+    el.addEventListener("change", () => {
+      if (modal.kind !== "sync") return;
+      const all = (snapshot?.accounts || []).map((a) => `${a.providerId}:${a.uuid}`);
+      const cur = modal.selectedAccountKeys === null ? [...all] : [...modal.selectedAccountKeys];
+      const key = el.dataset.syncAccountKey || "";
+      modal.selectedAccountKeys = el.checked ? Array.from(new Set([...cur, key])) : cur.filter((k) => k !== key);
+      if (modal.selectedAccountKeys.length === all.length) modal.selectedAccountKeys = null;
+      render();
+    });
+  });
   document.querySelector<HTMLInputElement>("#sync-relay-url")?.addEventListener("input", (ev) => {
     if (modal.kind !== "sync") return;
     const val = (ev.currentTarget as HTMLInputElement).value;
@@ -4222,9 +4467,13 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const info = cur.relayEnabled
         ? await invoke<LanSyncShareInfo>("start_relay_sync_share", {
             relayUrl: cur.relayUrlDraft.trim() || null,
+            includeProxy: cur.includeProxy,
+            selectedAccounts: cur.selectedAccountKeys,
           })
         : await invoke<LanSyncShareInfo>("start_lan_sync_share", {
             passphrase: cur.lanSharePassDraft.trim() || null,
+            includeProxy: cur.includeProxy,
+            selectedAccounts: cur.selectedAccountKeys,
           });
       if (modal === cur) {
         cur.lanShareInfo = info;
@@ -4305,6 +4554,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const res = await invoke<ImportSyncBundleResponse>("pull_lan_sync_share", {
         address: parsedAddr,
         passphrase: parsedPass,
+        includeProxy: modal.kind === "sync" ? modal.includeProxy : false,
       });
       snapshot = res.snapshot;
       syncViewModeFromSnapshot(snapshot);
@@ -4333,6 +4583,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const res = await invoke<ImportSyncBundleResponse>("pull_lan_sync_share", {
         address: cur.lanPullAddrDraft.trim(),
         passphrase: cur.lanPullPassDraft.trim(),
+        includeProxy: cur.includeProxy,
       });
       snapshot = res.snapshot;
       syncViewModeFromSnapshot(snapshot);
@@ -4359,6 +4610,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     try {
       const res = await invoke<ExportSyncBundleResponse>("export_sync_bundle", {
         passphrase: cur.fileExportPassDraft,
+        includeProxy: cur.includeProxy,
+        selectedAccounts: cur.selectedAccountKeys,
       });
       if (modal === cur) {
         cur.fileExportResult = res;
@@ -4417,6 +4670,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const res = await invoke<ImportSyncBundleResponse>("import_sync_bundle", {
         bundleJson: cur.fileImportJsonDraft,
         passphrase: cur.fileImportPassDraft,
+        includeProxy: cur.includeProxy,
       });
       snapshot = res.snapshot;
       syncViewModeFromSnapshot(snapshot);

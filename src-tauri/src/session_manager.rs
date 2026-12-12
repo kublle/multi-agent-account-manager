@@ -1265,7 +1265,7 @@ const IDENTITY_PROBE_JS: &str = r#"(() => {
     if (document.readyState === 'loading') {
       return makeLoading();
     }
-    const loginInputs = document.querySelectorAll('input[type="email"], input[type="password"], input[autocomplete="one-time-code"], input[placeholder*="邮箱"], input[placeholder*="手机"], input[placeholder*="email" i], input[placeholder*="phone" i]');
+    const loginInputs = document.querySelectorAll('input[type="email"], input[type="password"], input[type="tel"], input[autocomplete="one-time-code"], input[autocomplete*="email" i], input[inputmode="email"], input[inputmode="numeric"], input[name*="email" i], input[name*="phone" i], input[name*="code" i], input[name*="otp" i], input[id*="email" i], input[id*="code" i], input[id*="otp" i], input[maxlength="1"], input[maxlength="6"], input[placeholder*="邮箱"], input[placeholder*="手机"], input[placeholder*="验证码"], input[placeholder*="email" i], input[placeholder*="phone" i], input[placeholder*="code" i], input[aria-label*="邮箱"], input[aria-label*="验证码"], input[aria-label*="email" i], input[aria-label*="code" i]');
     const hasVisibleLoginInput = () => {
       for (const inp of loginInputs) {
         if (inp.disabled || inp.readOnly) continue;
@@ -1274,6 +1274,8 @@ const IDENTITY_PROBE_JS: &str = r#"(() => {
       }
       return false;
     };
+    const activeEl = document.activeElement;
+    const hasFocusedInput = Boolean(activeEl && activeEl.tagName === 'INPUT' && !activeEl.disabled && !activeEl.readOnly);
     const hasChatComposer = Array.from(document.querySelectorAll('textarea, [contenteditable="true"]')).some((el) => {
       if (el.disabled || el.readOnly) return false;
       const r = el.getBoundingClientRect();
@@ -1326,15 +1328,15 @@ const IDENTITY_PROBE_JS: &str = r#"(() => {
     if (/^\/(login|signin|signup|auth)\b/.test(path)) {
       return makeLoggedOut(false);
     }
-    if (!hasChatComposer && !/^\/(settings|profile|account)\b/.test(path) && hasVisibleLoginInput()) {
+    if (!hasChatComposer && !/^\/(settings|profile|account)\b/.test(path) && (hasVisibleLoginInput() || hasFocusedInput)) {
       return makeLoggedOut(false);
     }
     const bodyText = (document.body && document.body.innerText) || '';
-    if (!hasChatComposer && /登录或创建账户|Log in or sign up|Sign in to|登录以继续|通过 Google 继续|Continue with Google|通过 Apple 继续|Continue with Apple/i.test(bodyText)) {
+    if (!hasChatComposer && /登录或创建账户|登录\s*Muse|Log in to Muse|使用其他账户|Use another account|Log in or sign up|Sign in to|登录以继续|通过 Google 继续|Continue with Google|通过 Apple 继续|Continue with Apple|Continue with email|使用邮箱继续|输入验证码|验证码|verification code|enter the code|enter code|check your email|检查你的邮箱|手机号或邮箱/i.test(bodyText)) {
       return makeLoggedOut(false);
     }
     if (host.endsWith('hark.com') && bodyText.trim() === 'Unauthorized') {
-      return makeLoggedOut(true);
+      return makeLoggedOut(!(hasVisibleLoginInput() || hasFocusedInput || Boolean(typed || phone)));
     }
     if (document.readyState !== 'complete') {
       return makeLoading();
@@ -6143,13 +6145,15 @@ impl SessionManager {
   async fn build_sync_bundle_payload(
     &self,
     app: &AppHandle,
+    include_proxy: bool,
+    selected_accounts: Option<&[String]>,
   ) -> Result<(crate::sync_bundle::SyncBundlePayload, usize), String> {
     let (accounts, group_chats, external_agents) = {
       let locked = self.inner.lock().await;
       if !locked.conflicts.is_empty() {
         return Err("存在 UUID 归属冲突，请先处理冲突后再导出".to_string());
       }
-      let accounts = locked
+      let all_accounts = locked
         .store
         .accounts
         .iter()
@@ -6162,9 +6166,78 @@ impl SessionManager {
         })
         .cloned()
         .collect::<Vec<_>>();
+      let total_count = all_accounts.len();
+      // selected_accounts 为 None 或空列表表示同步全部账号；key 格式
+      // "{provider_id}:{uuid}"，大小写不敏感。
+      let selected_set = selected_accounts.and_then(|keys| {
+        let set = keys
+          .iter()
+          .map(|k| k.trim().to_ascii_lowercase())
+          .filter(|k| !k.is_empty())
+          .collect::<HashSet<String>>();
+        if set.is_empty() {
+          None
+        } else {
+          Some(set)
+        }
+      });
+      let accounts = all_accounts
+        .into_iter()
+        .filter(|a| {
+          if let Some(ref set) = selected_set {
+            let key = format!(
+              "{}:{}",
+              a.provider_id.as_str().to_ascii_lowercase(),
+              a.uuid.to_ascii_lowercase()
+            );
+            set.contains(&key)
+          } else {
+            true
+          }
+        })
+        .map(|mut cloned| {
+          if !include_proxy {
+            cloned.proxy_url = None;
+          }
+          cloned
+        })
+        .collect::<Vec<_>>();
+      if selected_set.is_some() && total_count > 0 && accounts.is_empty() {
+        return Err("请至少选择一个要同步的账号".to_string());
+      }
+      // 只同步部分账号时，群聊里剔除未勾选的成员（外部 API 成员保留），
+      // 没有剩余账号成员的群聊整组不导出。
+      let group_chats = if accounts.len() < total_count {
+        let kept_keys = accounts
+          .iter()
+          .map(|a| (a.provider_id.clone(), a.uuid.to_ascii_lowercase()))
+          .collect::<HashSet<(ProviderId, String)>>();
+        locked
+          .store
+          .group_chats
+          .iter()
+          .cloned()
+          .filter_map(|mut grp| {
+            let member_kept = |m: &AccountKey| -> bool {
+              m.provider_id.is_external()
+                || kept_keys.contains(&(m.provider_id.clone(), m.uuid.to_ascii_lowercase()))
+            };
+            grp.members.retain(&member_kept);
+            grp.member_roles.retain(|r| member_kept(&r.member));
+            grp.thread_bindings.retain(|tb| member_kept(&tb.member));
+            if grp.members.iter().any(|m| !m.provider_id.is_external()) {
+              Some(grp)
+            } else {
+              None
+            }
+          })
+          .collect::<Vec<_>>()
+      } else {
+        locked.store.group_chats.clone()
+      };
       (
         accounts,
-        locked.store.group_chats.clone(),
+        group_chats,
         locked.store.external_agents.clone(),
       )
     };
@@ -6272,6 +6345,7 @@ impl SessionManager {
     self: &Arc<Self>,
     app: &AppHandle,
     payload: crate::sync_bundle::SyncBundlePayload,
+    include_proxy: bool,
   ) -> Result<ImportSyncBundleResponse, String> {
     let mut added_accounts = 0usize;
     let mut updated_accounts = 0usize;
@@ -6304,7 +6378,7 @@ impl SessionManager {
         }) {
           continue;
         }
-        let proxy_valid = if platform::SUPPORTS_ACCOUNT_PROXY {
+        let proxy_valid = if include_proxy && platform::SUPPORTS_ACCOUNT_PROXY {
           incoming
             .proxy_url
             .as_deref()
@@ -6330,7 +6404,7 @@ impl SessionManager {
           {
             existing.created_at_ms = incoming.created_at_ms;
           }
-          if platform::SUPPORTS_ACCOUNT_PROXY && proxy_valid.is_some() {
+          if include_proxy && platform::SUPPORTS_ACCOUNT_PROXY && proxy_valid.is_some() {
             existing.proxy_url = proxy_valid;
           }
           if tz_valid.is_some() {
@@ -6342,7 +6416,11 @@ impl SessionManager {
           updated_accounts += 1;
         } else {
           let mut rec = incoming;
-          rec.proxy_url = proxy_valid;
+          rec.proxy_url = if include_proxy && platform::SUPPORTS_ACCOUNT_PROXY {
+            proxy_valid
+          } else {
+            None
+          };
           rec.timezone = tz_valid;
           rec.auth_state = AuthState::Unknown;
           rec.cookie_expires_at_ms = None;
@@ -6527,8 +6605,12 @@ impl SessionManager {
     &self,
     app: &AppHandle,
     passphrase: String,
+    include_proxy: bool,
+    selected_accounts: Option<Vec<String>>,
   ) -> Result<crate::sync_bundle::ExportSyncBundleResponse, String> {
-    let (payload, cookie_account_count) = self.build_sync_bundle_payload(app).await?;
+    let (payload, cookie_account_count) = self
+      .build_sync_bundle_payload(app, include_proxy, selected_accounts.as_deref())
+      .await?;
     let account_count = payload.accounts.len();
     let bundle_json = crate::sync_bundle::encrypt_sync_bundle(&payload, &passphrase)?;
     let filename = format!("account-manager-sync-{}.maam", now_ms() / 1000);
@@ -6575,15 +6657,18 @@ impl SessionManager {
     app: &AppHandle,
     bundle_json: String,
     passphrase: String,
+    include_proxy: bool,
   ) -> Result<ImportSyncBundleResponse, String> {
     let payload = crate::sync_bundle::decrypt_sync_bundle(&bundle_json, &passphrase)?;
-    self.apply_sync_bundle(app, payload).await
+    self.apply_sync_bundle(app, payload, include_proxy).await
   }
 
   pub async fn start_lan_sync_share(
     &self,
     app: &AppHandle,
     passphrase: Option<String>,
+    include_proxy: bool,
+    selected_accounts: Option<Vec<String>>,
   ) -> Result<crate::sync_bundle::LanSyncShareInfo, String> {
     let _ = self.stop_lan_sync_share(app).await;
 
@@ -6592,7 +6677,9 @@ impl SessionManager {
       None => crate::sync_bundle::generate_lan_pin(),
     };
 
-    let (payload, cookie_account_count) = self.build_sync_bundle_payload(app).await?;
+    let (payload, cookie_account_count) = self
+      .build_sync_bundle_payload(app, include_proxy, selected_accounts.as_deref())
+      .await?;
     let account_count = payload.accounts.len();
     let encrypted = crate::sync_bundle::encrypt_sync_bundle(&payload, &pass)?;
     let started = crate::sync_bundle::spawn_lan_sync_server(encrypted, pass.clone(), 3, 180).await?;
@@ -6623,12 +6710,16 @@ impl SessionManager {
     &self,
     app: &AppHandle,
     relay_url: Option<String>,
+    include_proxy: bool,
+    selected_accounts: Option<Vec<String>>,
   ) -> Result<crate::sync_bundle::LanSyncShareInfo, String> {
     let _ = self.stop_lan_sync_share(app).await;
 
     let base_url =
       crate::sync_bundle::normalize_relay_base_url(relay_url.as_deref().unwrap_or(""))?;
-    let (payload, cookie_account_count) = self.build_sync_bundle_payload(app).await?;
+    let (payload, cookie_account_count) = self
+      .build_sync_bundle_payload(app, include_proxy, selected_accounts.as_deref())
+      .await?;
     let account_count = payload.accounts.len();
     let prepared = crate::sync_bundle::prepare_relay_drop(&payload, &base_url, 3, 180)?;
     crate::sync_bundle::upload_relay_drop(app, &base_url, prepared.upload_json).await?;
@@ -6680,17 +6771,18 @@ impl SessionManager {
     app: &AppHandle,
     address: String,
     passphrase: String,
+    include_proxy: bool,
   ) -> Result<ImportSyncBundleResponse, String> {
     if crate::sync_bundle::is_relay_sync_uri(&address) {
       let target = crate::sync_bundle::parse_relay_target(&address, &passphrase)?;
       let resp = crate::sync_bundle::fetch_relay_drop(app, &target).await?;
       let payload = crate::sync_bundle::decrypt_relay_drop(&resp, &target.key)?;
-      return self.apply_sync_bundle(app, payload).await;
+      return self.apply_sync_bundle(app, payload, include_proxy).await;
     }
     let (ip, port, pass) = crate::sync_bundle::parse_lan_target(&address, &passphrase)?;
     let encrypted = crate::sync_bundle::fetch_lan_sync_bundle(ip, port, &pass).await?;
     let payload = crate::sync_bundle::decrypt_sync_bundle(&encrypted, &pass)?;
-    self.apply_sync_bundle(app, payload).await
+    self.apply_sync_bundle(app, payload, include_proxy).await
   }
 
   pub async fn scan_sync_qr_code(&self, app: &AppHandle) -> Result<ScanQrResult, String> {

@@ -4335,3 +4335,9 @@ body,
 .mobile-shell .target-category-group {
   flex-shrink: 0;
 }
+.sync-account-select{max-height:160px;overflow:auto;display:flex;flex-direction:column;gap:4px;margin-top:6px}
+.sync-account-item{display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer}
+.sync-account-provider{opacity:.55;font-size:11px}
+.about-license{margin-top:12px}
+.about-license summary{cursor:pointer;font-size:14px}
+.license-text{max-height:220px;overflow:auto;white-space:pre-wrap;font-size:11px;line-height:1.5;opacity:.85}
