@@ -347,6 +347,8 @@ pub fn preset_provider_specs() -> Vec<ProviderSpec> {
     mk("gemini", "Gemini", "https://gemini.google.com/", &["gemini.google.com", "google.com", "accounts.google.com"]),
     mk("claude", "Claude", "https://claude.ai/", &["claude.ai", "anthropic.com", "accounts.google.com", "appleid.apple.com"]),
     mk("codex", "Codex", "https://chatgpt.com/codex", &["chatgpt.com", "openai.com", "auth.openai.com", "accounts.google.com", "appleid.apple.com"]),
+    mk("workbuddy", "WorkBuddy", "https://www.workbuddy.cn/app", &["workbuddy.cn", "tencent.com", "qq.com", "weixin.qq.com"]),
+    mk("xingchen", "星辰超级智能体", "https://agent.teleai.com.cn/teleagent", &["teleai.com.cn", "189.cn", "chinatelecom.com.cn"]),
     mk("doubao", "豆包 Doubao", "https://www.doubao.com/chat/", &["doubao.com", "bytedance.com", "zijieapi.com"]),
     // 小豆（原生通道）：独立平台，登录页同为豆包站点取 session，群聊走原生协议直连，与豆包网页账号隔离。
     mk("xiaodou", "小豆（原生）", "https://www.doubao.com/chat/", &["doubao.com", "bytedance.com", "snssdk.com", "douyin.com", "byteimg.com", "zijieapi.com", "toutiao.com"]),

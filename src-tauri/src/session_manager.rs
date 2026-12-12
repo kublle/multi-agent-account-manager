@@ -10137,10 +10137,10 @@ impl SessionManager {
     }
   }
 
-  fn is_account_group_eligible(acc: &AccountRecord, now: u64) -> bool {
+  fn is_account_group_eligible(acc: &AccountRecord, _now: u64) -> bool {
+    // 无额度/额度未识别/登录态未知或过期都绝不能把成员清出群聊；
+    // 发送时再验登录，失败只报该成员错误，成员保留。
     resolve_provider(&acc.provider_id).is_some_and(|s| s.info.enabled)
-      && acc.auth_state == AuthState::Authenticated
-      && acc.cookie_expires_at_ms.is_none_or(|exp| exp > now)
   }
 
   fn normalize_group_members(
@@ -10181,15 +10181,10 @@ impl SessionManager {
       else {
         return Err("所选账号不存在或已被移除".to_string());
       };
-      if acc.auth_state == AuthState::LoggedOut {
-        return Err(format!("账号「{}」已退出登录，不能加入群聊", acc.alias));
-      }
       let already_member = allowed_existing.is_some_and(|ex| ex.contains(&key));
-      if !already_member && !Self::is_account_group_eligible(acc, now) {
-        return Err(format!(
-          "账号「{}」尚未完成有效登录（或登录态已过期）",
-          acc.alias
-        ));
+      let _ = already_member;
+      if !Self::is_account_group_eligible(acc, now) {
+        return Err(format!("账号「{}」的平台配置不可用", acc.alias));
       }
       members.push(key);
     }
@@ -11118,10 +11113,7 @@ impl SessionManager {
         .iter()
         .find(|a| a.provider_id == member.provider_id && a.uuid == member.uuid)
       {
-        if acc.auth_state != AuthState::LoggedOut
-          && resolve_provider(&acc.provider_id).is_some_and(|s| s.info.enabled)
-          && !locked.account_page_errors.contains_key(member)
-        {
+        if resolve_provider(&acc.provider_id).is_some_and(|s| s.info.enabled) {
           eligible_members.push((member.clone(), acc.alias.clone()));
         }
       }
@@ -13398,13 +13390,13 @@ impl SessionManager {
     let send_js = build_group_send_js(&adapter, msg_id, &prompt_text);
     let mut send_res: Option<serde_json::Value> = None;
     let mut last_err = String::new();
-    for attempt in 0..24 {
-      match eval(send_js.clone(), 45_000).await {
+    for attempt in 0..8 {
+      match eval(send_js.clone(), 20_000).await {
         Ok(resp) => match parse(&resp.result) {
           Some(v) => {
             let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
             let status = v.get("status").and_then(|x| x.as_str()).unwrap_or("error");
-            if ok || status != "no_composer" || attempt == 23 {
+            if ok || status != "no_composer" || attempt == 7 {
               send_res = Some(v);
               break;
             }
@@ -13415,7 +13407,7 @@ impl SessionManager {
         },
         Err(e) => {
           last_err = e;
-          if attempt == 23 {
+          if attempt == 7 {
             break;
           }
         }
@@ -13483,8 +13475,8 @@ impl SessionManager {
     let poll_js = build_group_poll_js(&adapter, msg_id);
     let mut last_text = String::new();
     let mut last_transient = false;
-    for _ in 0..480 {
-      tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+    for _ in 0..240 {
+      tokio::time::sleep(std::time::Duration::from_millis(900)).await;
       let Ok(resp) = eval(poll_js.clone(), 15_000).await else {
         continue;
       };
@@ -13802,6 +13794,28 @@ impl SessionManager {
         .and_then(|a| platform::parse_account_proxy(a.proxy_url.as_deref().unwrap_or_default()).ok())
         .flatten()
     };
+    // 同步小豆真实额度/登录态到账号卡片（此前额度接口从未被调用，
+    // 卡片一直显示额度未识别）。失败不阻断群聊，成员绝不因此被清除。
+    if let crate::protocol_client::ProtocolOutcome::Ok(status) =
+      crate::protocol_xiaodou::fetch_account_status(proxy_url.as_ref(), &cookie_header).await
+    {
+      let mut locked = self.inner.lock().await;
+      if let Some(acc) = locked.store.accounts.iter_mut().find(|a| {
+        a.provider_id == member_key.provider_id && a.uuid == member_key.uuid
+      }) {
+        acc.auth_state = AuthState::Authenticated;
+        if status.quota_text.is_some() {
+          acc.quota_text = status.quota_text.clone();
+        }
+        if status.quota_percent.is_some() {
+          acc.quota_percent = status.quota_percent;
+        }
+        if status.quota_detail.is_some() {
+          acc.quota_detail = status.quota_detail.clone();
+        }
+        let _ = save_store_atomic(&locked.store_path, &locked.store);
+      }
+    }
     let _ = self
       .update_group_message_state(
         app,
@@ -13819,18 +13833,28 @@ impl SessionManager {
     let gid_prog = group_id.to_string();
     let mid_prog = msg_id.to_string();
     let fwd_handle = tauri::async_runtime::spawn(async move {
+      // 流式 partial 节流：每条都发全量快照重渲染是群聊卡死主因之一。
+      let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
+      let mut pending: Option<String> = None;
       while let Some(partial) = prog_rx.recv().await {
-        let _ = mgr_prog
-          .update_group_message_state(
-            &app_prog,
-            &gid_prog,
-            &mid_prog,
-            GroupReplyStatus::Streaming,
-            Some(partial),
-            None,
-            false,
-          )
-          .await;
+        pending = Some(partial);
+        if last_emit.elapsed() < std::time::Duration::from_millis(800) {
+          continue;
+        }
+        if let Some(text) = pending.take() {
+          last_emit = std::time::Instant::now();
+          let _ = mgr_prog
+            .update_group_message_state(
+              &app_prog,
+              &gid_prog,
+              &mid_prog,
+              GroupReplyStatus::Streaming,
+              Some(text),
+              None,
+              false,
+            )
+            .await;
+        }
       }
     });
     let outcome = crate::protocol_xiaodou::send_and_stream_reply(
@@ -14337,7 +14361,7 @@ impl SessionManager {
                 continue;
               }
             }
-            if app.get_webview(wv.label()).is_none() || send_eval_misses >= 6 || attempt == 23 {
+            if app.get_webview(wv.label()).is_none() || send_eval_misses >= 6 || attempt == 7 {
               self
                 .update_group_message_state(
                   app,
@@ -14357,7 +14381,7 @@ impl SessionManager {
         };
         let ok = send_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
         let status_str = send_res.get("status").and_then(|v| v.as_str()).unwrap_or("error");
-        if ok || status_str != "no_composer" || attempt == 23 {
+        if ok || status_str != "no_composer" || attempt == 7 {
           send_res_opt = Some(send_res);
           break;
         }

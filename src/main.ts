@@ -66,7 +66,7 @@ const PLATFORM_PRESETS: Array<{ id: string; label: string; entryUrl: string }> =
   { id: "deepseek-harness", label: "DeepSeek Harness", entryUrl: "" },
   { id: "gemini", label: "Gemini", entryUrl: "https://gemini.google.com/" },
   { id: "claude", label: "Claude", entryUrl: "https://claude.ai/" },
-  { id: "xingchen", label: "星辰超级智能体", entryUrl: "" },
+  { id: "xingchen", label: "星辰超级智能体", entryUrl: "https://agent.teleai.com.cn/teleagent" },
   { id: "codex", label: "Codex", entryUrl: "https://chatgpt.com/codex" },
   { id: "dsh", label: "DSH", entryUrl: "" },
   { id: "__custom__", label: "自定义网址", entryUrl: "" },
@@ -459,14 +459,9 @@ function findAccountPageError(
 }
 
 function isAccountGroupEligible(state: ManagerSnapshot, acc: AccountRecord): boolean {
+  // 无额度/未识别/登录态异常都不能把成员清出群聊，发送时再验。
   const provider = state.providers.find((p) => p.id === acc.providerId);
-  if (!provider || !provider.enabled) return false;
-  if (acc.authState === "logged_out") return false;
-  if (typeof acc.cookieExpiresAtMs === "number" && acc.cookieExpiresAtMs <= Date.now()) {
-    return false;
-  }
-  if (findAccountPageError(state, acc)) return false;
-  return true;
+  return Boolean(provider && provider.enabled);
 }
 
 function formatShortTime(ms: number): string {
@@ -2513,10 +2508,10 @@ function renderMiddleContent(state: ManagerSnapshot, provider: ProviderInfo): st
               acc.quotaText && !staleSyncText
                 ? acc.quotaText
                 : acc.authState === "authenticated"
-                  ? "已登录（无额度数据）"
+                  ? "已登录（额度未识别）"
                   : acc.autoAlias
                     ? "登录后可聊天"
-                    : "已添加（无额度数据）";
+                    : "已添加（额度未识别）";
           } else if (acc.quotaText && !staleSyncText) {
             quotaSyncSince.delete(acc.uuid);
             quotaLabel = acc.quotaText;
@@ -6105,6 +6100,8 @@ function groupModalVisualSignature(s: ManagerSnapshot): string {
   });
 }
 
+let lastSnapshotRenderAt = 0;
+let snapshotRenderTimer: number | null = null;
 async function bootstrap(): Promise<void> {
   await listen<ManagerSnapshot>("manager-state-changed", (event) => {
     const prevSnapshot = snapshot;
@@ -6122,14 +6119,27 @@ async function bootstrap(): Promise<void> {
       }
       return;
     }
-    saveScrollPosition();
     snapshot = nextSnapshot;
     syncViewModeFromSnapshot(snapshot);
     if (snapshot.activeAccount || !snapshot.switchingAccount) {
       optimisticSwitching = null;
     }
-    render();
-    restoreScrollPosition();
+    // 群聊流式更新高频全量重渲染会卡死：合并到 250ms 一帧
+    const now = Date.now();
+    if (now - lastSnapshotRenderAt >= 250) {
+      lastSnapshotRenderAt = now;
+      saveScrollPosition();
+      render();
+      restoreScrollPosition();
+    } else if (!snapshotRenderTimer) {
+      snapshotRenderTimer = window.setTimeout(() => {
+        snapshotRenderTimer = null;
+        lastSnapshotRenderAt = Date.now();
+        saveScrollPosition();
+        render();
+        restoreScrollPosition();
+      }, 260);
+    }
   });
 
   await listen<DownloadNoticeEvent>("download-event", (event) => {

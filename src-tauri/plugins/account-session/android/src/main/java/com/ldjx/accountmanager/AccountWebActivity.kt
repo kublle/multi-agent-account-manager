@@ -678,7 +678,7 @@ class AccountWebActivity : AppCompatActivity() {
                 const hasChatComposer = Array.from(document.querySelectorAll('textarea, [contenteditable="true"]')).some((el) => {
                   if (el.disabled || el.readOnly) return false;
                   const r = el.getBoundingClientRect();
-                  return r.width > 120 && r.height > 20;
+                  return r.width > 60 && r.height > 16;
                 });
                 if (isExternalLoginHost) {
                   if (/^\/(login|signin|signup|auth)\b/.test(path) || hasVisibleLoginInput()) {
@@ -693,11 +693,13 @@ class AccountWebActivity : AppCompatActivity() {
                   return makeLoggedOut();
                 }
                 if (!hasChatComposer && !/^\/(settings|profile|account)\b/.test(path) && hasVisibleLoginInput()) {
-                  return makeLoggedOut();
+                  // 非 Muse/Hark 平台（豆包/小豆等）页面常带手机号输入框，
+                  // 不能据此判未登录把成员清出群聊；只报 loading 保持原状态。
+                  return isCustom ? makeLoading() : makeLoggedOut();
                 }
                 const bodyText = (document.body && document.body.innerText) || '';
                 if (!hasChatComposer && /登录或创建账户|Log in or sign up|Sign in to|登录以继续|通过 Google 继续|Continue with Google|通过 Apple 继续|Continue with Apple/i.test(bodyText)) {
-                  return makeLoggedOut();
+                  return isCustom ? makeLoading() : makeLoggedOut();
                 }
                 if (document.readyState !== 'complete') {
                   return makeLoading();

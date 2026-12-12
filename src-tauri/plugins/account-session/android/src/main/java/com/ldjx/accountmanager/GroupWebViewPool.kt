@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit
  * decorView 的 1x1 透明容器里，避免 JS 定时器被节流。
  */
 object GroupWebViewPool {
-    private const val MAX_POOL = 4
+    private const val MAX_POOL = 2
     private const val IDLE_TIMEOUT_MS = 5 * 60_000L
 
     private class Entry(val view: WebView) {
