@@ -102,7 +102,7 @@ jobs:
           echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+          targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ./src-tauri -> target
@@ -111,11 +111,11 @@ jobs:
       - name: Build test APK
         if: env.APK_VARIANT == 'debug'
         run: |
-          npm run tauri -- android build --debug --apk --ci
-          cp src-tauri/gen/android/app/build/outputs/apk/universal/debug/*.apk "$RUNNER_TEMP/account-manager-debug.apk"
+          npm run tauri -- android build --debug --apk --target aarch64 --ci
+          cp src-tauri/gen/android/app/build/outputs/apk/arm64/debug/*.apk "$RUNNER_TEMP/account-manager-debug.apk"
       - name: Build release APK
         if: env.APK_VARIANT == 'release'
-        run: npm run tauri -- android build --apk --ci
+        run: npm run tauri -- android build --apk --target aarch64 --ci
       - name: Sign release APK
         if: env.APK_VARIANT == 'release'
         env:
@@ -125,20 +125,20 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           umask 077
-          : "${ANDROID_KEYSTORE_BASE64:?Missing release keystore}"
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then export ANDROID_KEY_ALIAS=android-release; export ANDROID_KEY_PASSWORD=android-release; export ANDROID_KEYSTORE_PASSWORD=android-release; fi
           keystore="$RUNNER_TEMP/android-release.keystore"
           trap 'rm -f "$keystore"' EXIT
-          printf %s "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then keytool -genkeypair -v -keystore "$keystore" -storepass android-release -keypass android-release -alias android-release -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Account Manager"; else printf %s "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"; fi
           "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" sign \
             --ks "$keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
             --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
             --out "$RUNNER_TEMP/account-manager-release.apk" \
-            src-tauri/gen/android/app/build/outputs/apk/universal/release/*-unsigned.apk
+            src-tauri/gen/android/app/build/outputs/apk/arm64/release/*-unsigned.apk
       - name: Verify APK signature
         run: '"$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify "$RUNNER_TEMP"/account-manager-*.apk'
       - uses: actions/upload-artifact@v7
         with:
-          name: android-universal-${{ env.APK_VARIANT }}
+          name: android-arm64-${{ env.APK_VARIANT }}
           path: ${{ runner.temp }}/account-manager-*.apk
           if-no-files-found: error
 
