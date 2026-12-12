@@ -1357,7 +1357,7 @@ const DOM_PAINT_READY_JS: &str = r#"(() => {
   }
 })()"#;
 
-#[cfg(any(desktop, target_os = "android"))]
+#[cfg(desktop)]
 const IDENTITY_PROBE_JS: &str = r#"(() => {
   try {
     const pendingHotkey = window.__maamPendingHotkey || null;
@@ -2401,6 +2401,9 @@ fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_text: &
             break;
           }
         }
+      }
+      if (location.protocol !== 'http:' && location.protocol !== 'https:') {
+        return JSON.stringify({ ok: false, status: 'page_loading', error: '账号页面还在加载，请稍后重试' });
       }
       return JSON.stringify({ ok: false, status: 'no_composer', error: '当前页面未找到聊天输入框（' + host + path + ' ' + (document.title || '').slice(0, 40) + '），请切换至该账号会话页检查' });
     }
@@ -13988,7 +13991,7 @@ impl SessionManager {
           Some(v) => {
             let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
             let status = v.get("status").and_then(|x| x.as_str()).unwrap_or("error");
-            if ok || status != "no_composer" || attempt == 7 {
+            if ok || (status != "no_composer" && status != "page_loading") || attempt == 7 {
               send_res = Some(v);
               break;
             }
@@ -15122,7 +15125,7 @@ impl SessionManager {
         };
         let ok = send_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
         let status_str = send_res.get("status").and_then(|v| v.as_str()).unwrap_or("error");
-        if ok || status_str != "no_composer" || attempt == 7 {
+        if ok || (status_str != "no_composer" && status_str != "page_loading") || attempt == 23 {
           send_res_opt = Some(send_res);
           break;
         }

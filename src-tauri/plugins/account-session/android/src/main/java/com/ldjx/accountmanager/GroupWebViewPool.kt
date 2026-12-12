@@ -26,8 +26,9 @@ import java.util.concurrent.TimeUnit
 /**
  * 后台 WebView 池：群聊里网页 Agent 账号成员自动发/收消息用。
  * 每个账号一个隐藏 WebView（MULTI_PROFILE 隔离登录态），挂在当前 Activity
- * decorView 的透明容器里（固定逻辑尺寸约 800x1200，够 SPA 渲染输入框，
- * 又不占满屏合成），避免 JS 定时器被节流。落定后 onPause，空闲 30 秒销毁。
+ * decorView 的透明容器里（真实屏幕尺寸，够 SPA 渲染输入框），避免 JS
+ * 定时器被节流。页面落定后才 onPause（加载中绝不暂停，否则导航会停在
+ * about:blank），空闲 30 秒销毁。
  */
 /** 全屏透明容器：触摸必须穿透，否则后台页盖住主界面、点击全被吃掉，像卡死。 */
 private class TouchThroughLayout(context: android.content.Context) : FrameLayout(context) {
@@ -39,12 +40,16 @@ private class TouchThroughLayout(context: android.content.Context) : FrameLayout
 object GroupWebViewPool : android.content.ComponentCallbacks2 {
     private const val MAX_POOL = 2
     private const val IDLE_TIMEOUT_MS = 30_000L
-    private const val BG_WIDTH_DP = 800
-    private const val BG_HEIGHT_DP = 1200
+    // 后台页尺寸上限（px）：用真实屏幕尺寸。曾用 800x1200dp，换算后远超
+    // 屏幕（2200x3300px 级），合成/渲染压力大且页面可能空白。
+    private const val BG_MAX_WIDTH_PX = 1080
+    private const val BG_MAX_HEIGHT_PX = 1920
 
     private class Entry(val view: WebView) {
         @Volatile var lastUsedMs: Long = SystemClock.elapsedRealtime()
         @Volatile var pageReady: Boolean = false
+        @Volatile var loading: Boolean = false
+        @Volatile var loadStartedAtMs: Long = 0L
         @Volatile var allowedHosts: List<String> = emptyList()
         @Volatile var autoApprove: Boolean = false
         val lock = Semaphore(1)
@@ -215,7 +220,12 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                 entry.autoApprove = autoApprove
                 entry.lastUsedMs = SystemClock.elapsedRealtime()
                 trimLocked(k)
-                mainHandler.post { runCatching { entry.view.onResume() } }
+                // 同步恢复+挂载后再导航：异步 post 会与 loadUrl 竞态，
+                // 页面可能在暂停/未挂载状态下开始加载而停在 about:blank。
+                runOnMainSync {
+                    runCatching { entry.view.onResume() }
+                    attach(activity, entry.view)
+                }
                 // poll 阶段跳过 ensurePageReady：任务上下文就在当前页，
                 // 每 2 秒轮询再等页面就绪只会把 poll 拖到超时/卡死；
                 // 页面若已刷新，poll 脚本自己会报任务上下文丢失。
@@ -243,10 +253,14 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
             } finally {
                 entry.busy = false
                 entry.lock.release()
-                // 落定后暂停后台页（停 JS 定时器/渲染省电省内存），下次 eval 再 onResume。
+                // 落定后暂停后台页省电省内存，下次 eval 再 onResume。
+                // 但加载中绝不 onPause：暂停会冻住导航，页面停在 about:blank，
+                // 下一轮重试又重新 loadUrl 反复打断，永远找不到输入框。
                 mainHandler.post {
                     flushCookies(entry.view)
-                    runCatching { entry.view.onPause() }
+                    if (!entry.loading && entry.pageReady) {
+                        runCatching { entry.view.onPause() }
+                    }
                 }
                 if (entry.pendingRelease) {
                     pool.remove(k, entry)
@@ -260,6 +274,19 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
             callback(null, null, "后台 WebView 执行失败: ${t.message ?: t.javaClass.simpleName}")
           }
         }
+    }
+
+    /** 在主线程同步执行（带超时），保证恢复/挂载/导航顺序不竞态。 */
+    private fun runOnMainSync(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+            return
+        }
+        val latch = java.util.concurrent.CountDownLatch(1)
+        mainHandler.post {
+            try { block() } finally { latch.countDown() }
+        }
+        latch.await(3, TimeUnit.SECONDS)
     }
 
     private fun currentUrl(entry: Entry): String? {
@@ -312,7 +339,7 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                 }
                 // 必须 VISIBLE + 真实尺寸：INVISIBLE/1x1 容器会让页面 visibilityState=hidden、
                 // CSS 视口过小，SPA 输入框不渲染，群聊找不到输入框。
-                // 固定约 800x1200dp 逻辑尺寸够渲染，靠容器 alpha=0 隐藏、不挡触摸。
+                // 真实屏幕尺寸渲染，靠容器 alpha=0 隐藏、触摸穿透不挡主界面。
                 wv.visibility = View.VISIBLE
                 wv.alpha = 0f
                 wv.isFocusable = false
@@ -344,16 +371,41 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                     }
 
                     override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
-                        entryRef[0]?.pageReady = false
+                        // about:blank 的开始/完成不能当真页面就绪：
+                        // 新建 WebView 的空白页 finished 若误报 pageReady，
+                        // ensure 会提前放行，发送脚本在 blank 页报找不到输入框。
+                        if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
+                            entryRef[0]?.loading = true
+                            entryRef[0]?.loadStartedAtMs = SystemClock.elapsedRealtime()
+                            entryRef[0]?.pageReady = false
+                        }
                     }
 
                     override fun onPageFinished(view: WebView, url: String?) {
-                        entryRef[0]?.pageReady = true
+                        val isRealPage = url != null &&
+                            (url.startsWith("http://") || url.startsWith("https://"))
+                        entryRef[0]?.loading = false
+                        entryRef[0]?.pageReady = isRealPage
+                        if (!isRealPage) return
                         flushCookies(view)
                         val enabled = entryRef[0]?.autoApprove ?: false
                         runCatching {
                             view.evaluateJavascript(AppBannerGuardScript.SCRIPT, null)
                             view.evaluateJavascript(AutoApproveScript.script(enabled), null)
+                        }
+                    }
+
+                    override fun onReceivedError(
+                        view: WebView,
+                        request: WebResourceRequest,
+                        error: android.webkit.WebResourceError,
+                    ) {
+                        if (request.isForMainFrame) {
+                            CrashLog.log(
+                                "GroupWebView mainFrameError code=${error.errorCode} url=${request.url}"
+                            )
+                            entryRef[0]?.loading = false
+                            entryRef[0]?.pageReady = false
                         }
                     }
 
@@ -416,11 +468,11 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                 (parent.parent as? ViewGroup)?.removeView(parent)
                 parent.removeView(wv)
             }
-            // 固定逻辑尺寸约 800x1200dp：够 SPA 渲染聊天输入框，
-            // 不再全屏 MATCH_PARENT 占满屏合成/内存。
-            val density = activity.resources.displayMetrics.density
-            val widthPx = (BG_WIDTH_DP * density).toInt()
-            val heightPx = (BG_HEIGHT_DP * density).toInt()
+            // 真实屏幕尺寸（px，上限封顶）：与前台账号页一致的视口，
+            // SPA 按移动端布局渲染输入框；触摸穿透已解决假死，不必缩小。
+            val dm = activity.resources.displayMetrics
+            val widthPx = minOf(dm.widthPixels, BG_MAX_WIDTH_PX).coerceAtLeast(320)
+            val heightPx = minOf(dm.heightPixels, BG_MAX_HEIGHT_PX).coerceAtLeast(480)
             val container = TouchThroughLayout(activity)
             container.layoutParams = FrameLayout.LayoutParams(widthPx, heightPx)
             container.alpha = 0f
@@ -441,37 +493,67 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
         allowedHosts: List<String>,
         timeoutMs: Long,
     ): String? {
-        val url = currentUrl(entry)
-        val uri = url?.let { Uri.parse(it) }
-        val onAllowedPage = uri != null &&
-            AccountSessionCoordinator.hostMatchesAllowed(uri, allowedHosts)
-        mainHandler.post { attach(activity, entry.view) }
-        if (onAllowedPage && entry.pageReady) return null
-        if (!onAllowedPage) {
-            entry.pageReady = false
-            mainHandler.post { runCatching { entry.view.loadUrl(entryUrl) } }
-        }
-        // deadline 用传入 timeout，不再 coerceAtLeast(20s) 放大，
-        // 否则短超时调用（poll 等）会被拖满 20 秒像卡死。
+        // deadline 用传入 timeout，不放大，否则短超时调用会被拖满像卡死。
         val deadline = SystemClock.elapsedRealtime() + timeoutMs.coerceAtLeast(0L)
+        var loadAttemptAt = 0L
+        var loadAttempts = 0
         var finishedAt = 0L
+        var lastProbeAt = 0L
         while (SystemClock.elapsedRealtime() < deadline) {
-            if (entry.pageReady) {
-                if (finishedAt == 0L) finishedAt = SystemClock.elapsedRealtime()
-                // 等 SPA 真正渲染出输入框/登录框再注入，不能只等 onPageFinished
-                val remainingMs = deadline - SystemClock.elapsedRealtime()
-                if (remainingMs <= 0) break
-                val probe = evalOnMain(
-                    entry,
-                    "(function(){try{var els=document.querySelectorAll('textarea,[contenteditable=\"true\"],[role=\"textbox\"],input[type=\"password\"],input[type=\"email\"]');" +
-                        "for(var i=0;i<els.length;i++){var r=els[i].getBoundingClientRect();" +
-                        "if(r.width>40&&r.height>12)return 'ui';}" +
-                        "return document.readyState==='complete'?'complete':'loading';}catch(e){return 'err';}})()",
-                    minOf(3_000L, remainingMs),
-                )
-                if (probe == "ui") return null
-                // 无输入框的页面（落地页等）等满 6 秒也放行，交给发送脚本判定登录态
-                if (SystemClock.elapsedRealtime() - finishedAt > 6_000L) return null
+            val now = SystemClock.elapsedRealtime()
+            val url = currentUrl(entry)
+            val uri = url?.let { Uri.parse(it) }
+            val isBlank = url.isNullOrBlank() || url == "about:blank"
+            val onUsablePage = uri != null && !isBlank &&
+                (AccountSessionCoordinator.hostMatchesAllowed(uri, allowedHosts) ||
+                    AccountSessionCoordinator.isAuthHost(uri))
+            if (onUsablePage) {
+                if (finishedAt == 0L) finishedAt = now
+                // 等 SPA 真正渲染出输入框/登录框再注入，不能只等 onPageFinished；
+                // 探针带协议检查，blank 页绝不放行。
+                if (now - lastProbeAt >= 700L) {
+                    lastProbeAt = now
+                    val remainingMs = deadline - now
+                    if (remainingMs <= 0) break
+                    val probe = evalOnMain(
+                        entry,
+                        "(function(){try{if(location.protocol!=='http:'&&location.protocol!=='https:')return 'blank';" +
+                            "var els=document.querySelectorAll('textarea,[contenteditable=\"true\"],[role=\"textbox\"],input[type=\"password\"],input[type=\"email\"]');" +
+                            "for(var i=0;i<els.length;i++){var r=els[i].getBoundingClientRect();" +
+                            "if(r.width>40&&r.height>12)return 'ui';}" +
+                            "return document.readyState==='complete'?'complete':'loading';}catch(e){return 'err';}})()",
+                        minOf(3_000L, remainingMs),
+                    )
+                    if (probe == "ui") return null
+                }
+                // 已在可用页面但无输入框（落地页/登录墙等）等满 6 秒放行，
+                // 交给发送脚本判定登录态；blank 页不走这条。
+                if (!entry.loading && now - finishedAt > 6_000L) return null
+            } else {
+                finishedAt = 0L
+                // 不在可用页面：发起导航。正在加载时不重复 loadUrl，
+                // 否则每次重试都打断导航、页面永远停在 about:blank。
+                // 只有空白且距上次尝试满 4 秒（导航没起来）才重试，上限 3 次。
+                // loading 卡死兜底：导航被拦截/无回调时 loading 永真，
+                // 超过 25 秒强制重新导航，避免后续每轮都干等超时。
+                val loadingStuck = entry.loading && entry.loadStartedAtMs > 0L &&
+                    now - entry.loadStartedAtMs >= 25_000L
+                val shouldLoad = (!entry.loading || loadingStuck) &&
+                    (loadAttempts == 0 || ((isBlank || loadingStuck) && now - loadAttemptAt >= 4_000L && loadAttempts < 3))
+                if (shouldLoad) {
+                    loadAttempts += 1
+                    loadAttemptAt = now
+                    entry.pageReady = false
+                    entry.loading = true
+                    entry.loadStartedAtMs = now
+                    CrashLog.log("GroupWebView load attempt=$loadAttempts url=$entryUrl current=$url")
+                    runOnMainSync {
+                        runCatching { entry.view.onResume() }
+                        attach(activity, entry.view)
+                        runCatching { entry.view.stopLoading() }
+                        runCatching { entry.view.loadUrl(entryUrl) }
+                    }
+                }
             }
             Thread.sleep(minOf(300L, (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)))
         }
