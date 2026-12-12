@@ -98,10 +98,19 @@ object GroupWebViewPool {
         ioExecutor.execute {
           try {
             val k = key(providerId, uuid)
-            val entry = pool.computeIfAbsent(k) { createEntry(activity, uuid) }
-            if (entry == null) {
-                callback(null, null, "创建后台 WebView 失败（设备可能不支持 MULTI_PROFILE）")
-                return@execute
+            val entry = pool[k] ?: run {
+                val created = createEntry(activity, uuid)
+                if (created == null) {
+                    callback(null, null, "创建后台 WebView 失败（设备可能不支持 MULTI_PROFILE）")
+                    return@execute
+                }
+                val prev = pool.putIfAbsent(k, created)
+                if (prev != null) {
+                    mainHandler.post { destroyEntry(created) }
+                    prev
+                } else {
+                    created
+                }
             }
             if (!entry.lock.tryAcquire(timeoutMs, TimeUnit.MILLISECONDS)) {
                 callback(null, null, "该账号正在处理上一条消息，请稍后重试")
