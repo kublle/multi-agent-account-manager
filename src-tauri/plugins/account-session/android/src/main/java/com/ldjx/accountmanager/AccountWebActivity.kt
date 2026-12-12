@@ -825,7 +825,7 @@ class AccountWebActivity : AppCompatActivity() {
                 if ((host === 'app.hark.com' || host.endsWith('.hark.com')) && typeof window.__maamRefreshHarkQuota === 'function') {
                   window.__maamRefreshHarkQuota(false);
                 }
-                let qText = isCustom ? '' : '正在同步额度…';
+                let qText = isCustom ? '已登录（无额度数据）' : '正在同步额度…';
                 let qPct = -1;
                 let qDetailStr = '';
                 let dObj = isCustom ? null : (window.__maamQuotaDetail || null);

@@ -1653,7 +1653,7 @@ const IDENTITY_PROBE_JS: &str = r#"(() => {
       if (window.__maamQuota && window.__maamQuota.text && window.__maamQuota.text !== '剩余额度 100%') {
         return { text: window.__maamQuota.text, pct: window.__maamQuota.pct, detail: null };
       }
-      return { text: '正在同步额度…', pct: null, detail: null };
+      return { text: isPrimary ? '正在同步额度…' : '已登录（无额度数据）', pct: null, detail: null };
     };
 
     const avatar = extractAvatar();

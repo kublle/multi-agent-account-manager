@@ -72,6 +72,12 @@ const PLATFORM_PRESETS: Array<{ id: string; label: string; entryUrl: string }> =
   { id: "__custom__", label: "自定义网址", entryUrl: "" },
 ];
 
+// 只有 Muse/Hark 有额度接口；其余平台（DeepSeek/ChatGPT/Grok/豆包等）无额度数据，
+// 卡片不能一直显示“正在同步额度明细…”，已登录就显示已登录。
+const QUOTA_PROVIDER_IDS = new Set(["muse", "hark"]);
+const quotaSyncSince = new Map<string, number>();
+const QUOTA_SYNC_TIMEOUT_MS = 30000;
+
 // 顶部 Agent 下拉：爹地点名的全部平台都必须出现，未添加的也列出（点选打开添加弹窗预选）。
 // 已添加的用 snapshot.providers 的名称；自定义保存的平台（不在预设里）追加在后面。
 function topProviderOptions(snapshot: ManagerSnapshot): Array<{ id: string; label: string; added: boolean }> {
@@ -455,7 +461,7 @@ function findAccountPageError(
 function isAccountGroupEligible(state: ManagerSnapshot, acc: AccountRecord): boolean {
   const provider = state.providers.find((p) => p.id === acc.providerId);
   if (!provider || !provider.enabled) return false;
-  if (acc.authState !== "authenticated") return false;
+  if (acc.authState === "logged_out") return false;
   if (typeof acc.cookieExpiresAtMs === "number" && acc.cookieExpiresAtMs <= Date.now()) {
     return false;
   }
@@ -500,6 +506,7 @@ function resolveMemberMeta(
   loggedOut: boolean;
   pageError: string | null;
   warm: boolean;
+  online: boolean;
 } {
   if (isExternalProviderId(key.providerId)) {
     const ext = findExternalAgent(state, key);
@@ -512,6 +519,7 @@ function resolveMemberMeta(
       loggedOut: !ext,
       pageError: null,
       warm: Boolean(ext),
+      online: Boolean(ext),
     };
   }
   const acc = findAccountRecord(state, key);
@@ -526,6 +534,9 @@ function resolveMemberMeta(
     loggedOut,
     pageError: loggedOut ? null : findAccountPageError(state, key),
     warm: state.warmAccounts.some((w) => sameAccountKey(w, key)),
+    // 在线判定只看登录态：安卓 warmAccounts 恒为空，不能拿它判在线，
+    // 否则已登录可聊天的成员（如 DeepSeek）群里全是灰点像没在线。
+    online: !loggedOut && !findAccountPageError(state, key),
   };
 }
 
@@ -2491,10 +2502,38 @@ function renderMiddleContent(state: ManagerSnapshot, provider: ProviderInfo): st
         } else if (hasPageError) {
           compactSubHtml = `<div class="account-sub auth-page-error"><span class="auth-dot-inline error"></span><span class="quota-label-text">${escapeHtml(pageError!)}</span><button class="inline-relogin-btn" data-relogin-uuid="${escapeHtml(acc.uuid)}" type="button">清理重登</button></div>`;
         } else if (!hasDetail) {
-          const fallbackLabel = acc.autoAlias
-            ? "登录后自动同步额度"
-            : "正在同步额度明细…";
-          const quotaLabel = acc.quotaText ?? fallbackLabel;
+          const hasQuotaApi = QUOTA_PROVIDER_IDS.has(acc.providerId);
+          const staleSyncText =
+            acc.quotaText === "正在同步额度…" || acc.quotaText === "正在同步额度明细…";
+          let quotaLabel: string;
+          if (!hasQuotaApi) {
+            // 无额度接口的平台：同步到此结束，不再转圈
+            quotaSyncSince.delete(acc.uuid);
+            quotaLabel =
+              acc.quotaText && !staleSyncText
+                ? acc.quotaText
+                : acc.authState === "authenticated"
+                  ? "已登录（无额度数据）"
+                  : acc.autoAlias
+                    ? "登录后可聊天"
+                    : "已添加（无额度数据）";
+          } else if (acc.quotaText && !staleSyncText) {
+            quotaSyncSince.delete(acc.uuid);
+            quotaLabel = acc.quotaText;
+          } else {
+            // 有额度接口但迟迟同步不到：30 秒超时兜底，不无限转圈
+            const since = quotaSyncSince.get(acc.uuid) ?? Date.now();
+            quotaSyncSince.set(acc.uuid, since);
+            if (Date.now() - since >= QUOTA_SYNC_TIMEOUT_MS) {
+              quotaLabel =
+                acc.authState === "authenticated"
+                  ? "已登录（额度同步超时）"
+                  : "额度同步超时，点击账号查看";
+            } else {
+              setTimeout(() => rerenderPreservingScroll(), QUOTA_SYNC_TIMEOUT_MS + 500);
+              quotaLabel = acc.autoAlias ? "登录后自动同步额度" : "正在同步额度明细…";
+            }
+          }
           const isEmpty =
             acc.quotaPercent === 0 || Boolean(acc.quotaText?.includes("用尽"));
           const isLow =
@@ -3096,6 +3135,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
       alias: meta.alias,
       loggedOut: meta.loggedOut,
       warm: meta.warm,
+      online: meta.online,
       isNeedsAuth,
       isBusy,
       hasBinding,
@@ -3313,7 +3353,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
                             : `点击进入「${escapeHtml(m.alias)}」(${escapeHtml(cat.label)}) 原生会话页`;
                         return `
                           <button
-                            class="group-member-chip ${m.isNeedsAuth ? "warn" : m.isBusy ? "busy" : m.loggedOut ? "offline" : m.warm ? "warm" : ""}"
+                            class="group-member-chip ${m.isNeedsAuth ? "warn" : m.isBusy ? "busy" : m.loggedOut ? "offline" : m.online ? "warm" : ""}"
                             ${chipAttrs}
                             title="${chipTitle}"
                             type="button"
