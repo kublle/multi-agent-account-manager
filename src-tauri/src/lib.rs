@@ -549,6 +549,51 @@ async fn delete_external_agent(
   mgr.delete_external_agent(id).await
 }
 
+
+#[tauri::command]
+async fn upsert_custom_provider(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  id: String,
+  name: String,
+  entry_url: String,
+  quota_url: Option<String>,
+  quota_json_path: Option<String>,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以添加 Agent 平台".to_string());
+  }
+  mgr
+    .upsert_custom_provider(id, name, entry_url, quota_url, quota_json_path)
+    .await
+}
+
+#[tauri::command]
+async fn set_group_captain(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  group_id: String,
+  captain: Option<AccountKey>,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以设置队长".to_string());
+  }
+  mgr.set_group_captain(group_id, captain).await
+}
+
+#[tauri::command]
+async fn rename_external_agent(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  id: String,
+  name: String,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以重命名成员".to_string());
+  }
+  mgr.rename_external_agent(id, name).await
+}
+
 #[tauri::command]
 async fn update_group_workflow(
   mgr: State<'_, Arc<SessionManager>>,
@@ -791,6 +836,9 @@ pub fn run() {
       upsert_external_agent,
       delete_external_agent,
       update_group_workflow,
+      upsert_custom_provider,
+      set_group_captain,
+      rename_external_agent,
       reset_group_thread_binding,
       get_site_adapters,
       save_site_adapter_overrides,

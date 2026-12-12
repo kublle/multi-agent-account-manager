@@ -90,7 +90,7 @@ export interface GroupMemberRole {
   role: string;
 }
 
-export type GroupWorkflowMode = "parallel" | "review" | "a2a_relay";
+export type GroupWorkflowMode = "parallel" | "review" | "a2a_relay" | "captain";
 
 export interface GroupThreadBinding {
   member: AccountKey;
@@ -165,6 +165,18 @@ export interface GroupChatRecord {
   workflowMode?: GroupWorkflowMode;
   maxRelayHops?: number;
   threadBindings?: GroupThreadBinding[];
+  captain?: AccountKey | null;
+}
+
+export interface CustomProviderRecord {
+  id: string;
+  name: string;
+  entryUrl: string;
+  homepageUrl: string;
+  allowedHosts: string[];
+  quotaUrl?: string | null;
+  quotaJsonPath?: string | null;
+  createdAtMs: number;
 }
 
 export interface AccountPageError {
@@ -192,6 +204,7 @@ export interface ManagerSnapshot {
   groupChats: GroupChatRecord[];
   activeGroupId: string | null;
   externalAgents: ExternalAgentRecord[];
+  customProviders?: CustomProviderRecord[];
   accountErrors?: AccountPageError[];
   officialRelayUrl?: string | null;
 }

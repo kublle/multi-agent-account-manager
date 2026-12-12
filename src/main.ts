@@ -53,9 +53,26 @@ const TIMEZONE_PRESETS: Array<{ label: string; value: string }> = [
   { label: "UTC", value: "UTC" },
 ];
 
+
+const PLATFORM_PRESETS: Array<{ id: string; label: string; entryUrl: string }> = [
+  { id: "muse", label: "Muse", entryUrl: "https://muse.ai/" },
+  { id: "hark", label: "Hark", entryUrl: "https://app.hark.com/" },
+  { id: "chatgpt", label: "ChatGPT", entryUrl: "https://chatgpt.com/" },
+  { id: "grok", label: "Grok", entryUrl: "https://grok.com/" },
+  { id: "doubao", label: "豆包 Doubao", entryUrl: "https://www.doubao.com/chat/" },
+  { id: "deepseek", label: "DeepSeek", entryUrl: "https://chat.deepseek.com/" },
+  { id: "gemini", label: "Gemini", entryUrl: "https://gemini.google.com/" },
+  { id: "claude", label: "Claude", entryUrl: "https://claude.ai/" },
+  { id: "xingchen", label: "星辰超级智能体", entryUrl: "" },
+  { id: "codex", label: "Codex", entryUrl: "https://chatgpt.com/codex" },
+  { id: "dsh", label: "DSH", entryUrl: "" },
+  { id: "workbuddy", label: "WorkBuddy", entryUrl: "" },
+  { id: "__custom__", label: "自定义网址", entryUrl: "" },
+];
+
 type ModalMode =
   | { kind: "none" }
-  | ({ kind: "add"; providerId: ProviderId } & AccountDraft)
+  | ({ kind: "add"; providerId: ProviderId; platformChoice?: string; customNameDraft?: string; customUrlDraft?: string } & AccountDraft)
   | ({ kind: "rename"; account: AccountRecord } & AccountDraft)
   | { kind: "remove"; account: AccountRecord }
   | {
@@ -1335,11 +1352,11 @@ function formatGroupPickerHint(
     return `已自动过滤 ${ineligibleCount} 个未登录或登录失效网页账号（已选 ${selectedCount}/30）。`;
   }
   return isMobile
-    ? `移动端群聊暂仅 API 成员可自动回复，网页账号 / CLI 成员将被跳过（已选 ${selectedCount}/30）。`
+    ? `移动端群聊网页账号与 API 成员均可自动回复，CLI 成员将被跳过（已选 ${selectedCount}/30）。`
     : `支持网页账号与 API / CLI 混合协同（已选 ${selectedCount}/30）。`;
 }
 
-function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
+function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
   const platform = state.platform;
   if (modal.kind === "none") return "";
   if (modal.kind === "update") {
@@ -1560,9 +1577,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     const saving = Boolean(modal.saving);
     const proxyTesting = Boolean(modal.proxyTesting);
     const supportsProxy = supportsAccountProxy(platform);
-    const title = creating
-      ? `新增 ${escapeHtml(provider.shortName)} 账号`
-      : "账号设置";
+    const title = creating ? "添加 Agent 账号" : "账号设置";
     const aliasPlaceholder = creating
       ? "备注名称（留空则自动获取登录邮箱）"
       : "备注名称（留空保留原备注）";
@@ -1574,10 +1589,26 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
         ) ?? renameAcc)
       : null;
     const cookieInfo = currentAcc ? formatCookieExpiry(currentAcc) : null;
+    const addModal = modal.kind === "add" ? modal : null;
+    const platformChoice = addModal ? (addModal.platformChoice ?? addModal.providerId) : "";
     return `
       <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
         <div class="modal-card">
           <div class="modal-title">${title}</div>
+          ${creating ? `
+            <label class="modal-desc" for="modal-platform-select">选择 Agent 平台</label>
+            <select id="modal-platform-select" class="modal-input" ${saving ? "disabled" : ""}>
+              ${PLATFORM_PRESETS.map((preset) => `<option value="${escapeHtml(preset.id)}" ${platformChoice === preset.id ? "selected" : ""}>${escapeHtml(preset.label)}</option>`).join("")}
+              ${(state.customProviders ?? []).filter((c) => !PLATFORM_PRESETS.some((preset) => preset.id === c.id)).map((c) => `<option value="${escapeHtml(c.id)}" ${platformChoice === c.id ? "selected" : ""}>${escapeHtml(c.name)}</option>`).join("")}
+            </select>
+            ${(platformChoice === "__custom__" || PLATFORM_PRESETS.some((preset) => preset.id === platformChoice && !preset.entryUrl)) ? `
+              <label class="modal-desc" for="modal-custom-name-input">平台名称</label>
+              <input id="modal-custom-name-input" class="modal-input" maxlength="40" placeholder="例如 DSH / WorkBuddy / 我的 Agent" value="${escapeHtml(addModal?.customNameDraft ?? "")}" ${saving ? "disabled" : ""} />
+              <label class="modal-desc" for="modal-custom-url-input">Agent 网址（https）</label>
+              <input id="modal-custom-url-input" class="modal-input" maxlength="512" placeholder="https://example.com/chat" value="${escapeHtml(addModal?.customUrlDraft ?? "")}" autocomplete="off" spellcheck="false" ${saving ? "disabled" : ""} />
+            ` : ""}
+            <div class="modal-hint">同一平台可添加多个账号，隔离登录，都能进群聊；账号名可随时重命名。</div>
+          ` : ""}
           <input id="modal-alias-input" class="modal-input" maxlength="60" placeholder="${aliasPlaceholder}" aria-label="备注名称" value="${escapeHtml(modal.draft)}" ${saving ? "disabled" : ""} />
           ${supportsProxy ? `
             <label class="modal-desc" for="modal-proxy-input">HTTP CONNECT 代理（留空使用系统网络）</label>
@@ -3064,6 +3095,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
             <button class="workflow-mode-btn ${workflowMode === "parallel" ? "active" : ""}" data-workflow-mode="parallel" type="button">并行</button>
             <button class="workflow-mode-btn ${workflowMode === "review" ? "active" : ""}" data-workflow-mode="review" type="button">评审流</button>
             <button class="workflow-mode-btn ${workflowMode === "a2a_relay" ? "active" : ""}" data-workflow-mode="a2a_relay" type="button">A2A接力</button>
+            <button class="workflow-mode-btn ${workflowMode === "captain" ? "active" : ""}" data-workflow-mode="captain" type="button">队长分发</button>
           </div>
           ${workflowMode === "a2a_relay" ? `
             <div class="workflow-hops-group">
@@ -3071,6 +3103,21 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
               <button class="workflow-hop-btn ${maxRelayHops === 1 ? "active" : ""}" data-relay-hops="1" type="button">1跳</button>
               <button class="workflow-hop-btn ${maxRelayHops === 2 ? "active" : ""}" data-relay-hops="2" type="button">2跳</button>
               <button class="workflow-hop-btn ${maxRelayHops === 3 ? "active" : ""}" data-relay-hops="3" type="button">3跳</button>
+            </div>
+          ` : ""}
+          ${workflowMode === "captain" ? `
+            <div class="workflow-hops-group">
+              <span class="workflow-label">队长</span>
+              <select id="group-captain-select" class="modal-input captain-select" aria-label="选择队长">
+                <option value="">默认第一位成员</option>
+                ${activeGroup.members.map((m) => {
+                  const acc = state.accounts.find((a) => a.providerId === m.providerId && a.uuid === m.uuid);
+                  const ext = (state.externalAgents ?? []).find((e) => e.id === m.uuid);
+                  const label = acc?.alias ?? ext?.name ?? m.uuid.slice(0, 6);
+                  const selected = activeGroup.captain && sameAccountKey(activeGroup.captain, m) ? "selected" : "";
+                  return `<option value="${escapeHtml(m.providerId)}:${escapeHtml(m.uuid)}" ${selected}>${escapeHtml(label)}</option>`;
+                }).join("")}
+              </select>
             </div>
           ` : ""}
         </div>
@@ -3154,6 +3201,8 @@ function render(): void {
   const focusedInput = document.activeElement;
   const preservedInputIds = new Set([
     "modal-alias-input",
+    "modal-custom-name-input",
+    "modal-custom-url-input",
     "modal-proxy-input",
     "modal-timezone-input",
     "modal-shortcut-input",
@@ -3541,6 +3590,15 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         maxRelayHops: activeGroup.maxRelayHops ?? 2,
       });
     });
+  });
+
+  document.querySelector<HTMLSelectElement>("#group-captain-select")?.addEventListener("change", async (ev) => {
+    if (!state.activeGroupId) return;
+    const value = (ev.target as HTMLSelectElement).value;
+    const captain = value
+      ? { providerId: value.split(":")[0], uuid: value.split(":").slice(1).join(":") }
+      : null;
+    await callCommand("set_group_captain", { groupId: state.activeGroupId, captain });
   });
 
   document.querySelectorAll<HTMLButtonElement>("[data-relay-hops]").forEach((btn) => {
@@ -5363,7 +5421,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document
     .querySelectorAll<HTMLInputElement>(
-      "#modal-alias-input, #modal-proxy-input, #modal-timezone-input, #modal-shortcut-input, #modal-group-name-input"
+      "#modal-alias-input, #modal-proxy-input, #modal-timezone-input, #modal-shortcut-input, #modal-group-name-input, #modal-custom-name-input, #modal-custom-url-input"
     )
     .forEach((input) => {
       input.addEventListener("input", () => {
@@ -5374,6 +5432,10 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
             document.querySelector("#proxy-test-result")?.remove();
           } else if (input.id === "modal-timezone-input") {
             modal.timezoneDraft = input.value;
+          } else if (input.id === "modal-custom-name-input" && modal.kind === "add") {
+            modal.customNameDraft = input.value;
+          } else if (input.id === "modal-custom-url-input" && modal.kind === "add") {
+            modal.customUrlDraft = input.value;
           } else {
             modal.draft = input.value;
           }
@@ -5416,6 +5478,20 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       });
     });
 
+  document.querySelector<HTMLSelectElement>("#modal-platform-select")?.addEventListener("change", (ev) => {
+    if (modal.kind !== "add") return;
+    const value = (ev.target as HTMLSelectElement).value;
+    modal.platformChoice = value;
+    const preset = PLATFORM_PRESETS.find((preset) => preset.id === value);
+    if (preset && preset.id !== "__custom__") {
+      modal.providerId = preset.id;
+      if (!preset.entryUrl && !(modal.customNameDraft ?? "").trim()) {
+        modal.customNameDraft = preset.label;
+      }
+    }
+    render();
+  });
+
   document.querySelector("#modal-cancel-btn")?.addEventListener("click", async () => {
     if (modal.kind === "update" && updateState.installing) return;
     if (
@@ -5456,6 +5532,38 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       let saved = false;
       try {
         const rawCookies = (currentModal.cookieDraft ?? "").trim();
+        if (currentModal.kind === "add") {
+          const choice = currentModal.platformChoice ?? currentModal.providerId;
+          const preset = PLATFORM_PRESETS.find((preset) => preset.id === choice);
+          const needsCustom = choice === "__custom__" || (preset !== undefined && !preset.entryUrl);
+          if (needsCustom) {
+            const customName = (currentModal.customNameDraft ?? "").trim();
+            const customUrl = (currentModal.customUrlDraft ?? "").trim();
+            if (!customName || !customUrl) {
+              currentModal.error = "请填写平台名称和 Agent 网址";
+              saved = false;
+              currentModal.saving = false;
+              render();
+              return;
+            }
+            const slug = choice === "__custom__"
+              ? customName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || `agent-${Date.now().toString(36)}`
+              : choice;
+            const okCustom = await callCommand("upsert_custom_provider", {
+              id: slug,
+              name: customName,
+              entryUrl: customUrl,
+            });
+            if (!okCustom) {
+              currentModal.saving = false;
+              render();
+              return;
+            }
+            currentModal.providerId = slug;
+          } else if (preset) {
+            currentModal.providerId = preset.id;
+          }
+        }
         saved = currentModal.kind === "add"
           ? await callCommand("add_account", {
             providerId: currentModal.providerId,

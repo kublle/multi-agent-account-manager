@@ -2,8 +2,8 @@ use crate::group_transport;
 use crate::group_transport::ResolvedMemberTransport;
 use crate::platform::{self, current_platform_name, ProxyTestResult};
 use crate::providers::{
-  all_provider_infos, classify_top_level_url, resolve_provider, NavigationDecision, ProviderId,
-  ProviderInfo, ProviderSpec,
+  all_provider_infos, classify_top_level_url, resolve_provider, set_custom_providers,
+  CustomProviderRecord, NavigationDecision, ProviderId, ProviderInfo, ProviderSpec,
 };
 #[cfg(desktop)]
 use crate::providers::is_verified_callback_origin;
@@ -3798,6 +3798,7 @@ pub struct ManagerSnapshot {
   pub group_chats: Vec<GroupChatRecord>,
   pub active_group_id: Option<String>,
   pub external_agents: Vec<ExternalAgentRecord>,
+  pub custom_providers: Vec<CustomProviderRecord>,
   pub account_errors: Vec<AccountPageError>,
   pub official_relay_url: Option<String>,
 }
@@ -4058,6 +4059,7 @@ impl SessionManager {
   pub fn new(app_data_dir: PathBuf) -> Self {
     let store_path = app_data_dir.join("accounts.json");
     let loaded = load_or_migrate_store(&store_path);
+    set_custom_providers(loaded.store.custom_providers.clone());
     let initial_minimize = loaded.store.settings.minimize_to_tray;
     let initial_auto_approve = loaded.store.settings.auto_approve;
     let initial_provider = loaded
@@ -4209,6 +4211,7 @@ impl SessionManager {
       group_chats: locked.store.group_chats.clone(),
       active_group_id: locked.active_group_id.clone(),
       external_agents: locked.store.external_agents.clone(),
+      custom_providers: locked.store.custom_providers.clone(),
       account_errors,
       official_relay_url: crate::sync_bundle::official_relay_url(),
     }
@@ -10313,6 +10316,7 @@ impl SessionManager {
         workflow_mode: GroupWorkflowMode::Parallel,
         max_relay_hops: 2,
         thread_bindings: Vec::new(),
+        captain: None,
       };
       let new_id = record.id.clone();
       locked.store.group_chats.push(record);
@@ -10670,6 +10674,99 @@ impl SessionManager {
       .group_context_synced
       .retain(|(_, k), _| k != &removed_key);
 
+    Ok(Self::snapshot_from_locked(&locked))
+  }
+
+  pub async fn upsert_custom_provider(
+    &self,
+    id: String,
+    name: String,
+    entry_url: String,
+    quota_url: Option<String>,
+    quota_json_path: Option<String>,
+  ) -> Result<ManagerSnapshot, String> {
+    let slug = id.trim().to_ascii_lowercase();
+    if ProviderId::parse(&slug).is_none() || slug == "api" || slug == "cli" {
+      return Err("平台标识不合法".to_string());
+    }
+    let name = name.trim().to_string();
+    if name.is_empty() {
+      return Err("平台名称不能为空".to_string());
+    }
+    let parsed = url::Url::parse(entry_url.trim()).map_err(|_| "网址格式不正确".to_string())?;
+    if parsed.scheme() != "https" {
+      return Err("网址必须以 https:// 开头".to_string());
+    }
+    let host = parsed
+      .host_str()
+      .ok_or_else(|| "网址缺少域名".to_string())?
+      .to_string();
+    let mut locked = self.inner.lock().await;
+    let record = CustomProviderRecord {
+      id: slug.clone(),
+      name,
+      entry_url: parsed.to_string(),
+      homepage_url: parsed.to_string(),
+      allowed_hosts: vec![host],
+      quota_url: quota_url.filter(|s| !s.trim().is_empty()),
+      quota_json_path: quota_json_path.filter(|s| !s.trim().is_empty()),
+      created_at_ms: now_ms(),
+    };
+    if let Some(existing) = locked
+      .store
+      .custom_providers
+      .iter_mut()
+      .find(|r| r.id == slug)
+    {
+      *existing = record;
+    } else {
+      locked.store.custom_providers.push(record);
+    }
+    save_store_atomic(&locked.store_path, &locked.store)?;
+    set_custom_providers(locked.store.custom_providers.clone());
+    Ok(Self::snapshot_from_locked(&locked))
+  }
+
+  pub async fn set_group_captain(
+    &self,
+    group_id: String,
+    captain: Option<AccountKey>,
+  ) -> Result<ManagerSnapshot, String> {
+    let mut locked = self.inner.lock().await;
+    let idx = locked
+      .store
+      .group_chats
+      .iter()
+      .position(|g| g.id == group_id)
+      .ok_or_else(|| "未找到对应的群聊".to_string())?;
+    if let Some(cap) = &captain {
+      if !locked.store.group_chats[idx].members.contains(cap) {
+        return Err("队长必须是群成员".to_string());
+      }
+    }
+    locked.store.group_chats[idx].captain = captain;
+    save_store_atomic(&locked.store_path, &locked.store)?;
+    Ok(Self::snapshot_from_locked(&locked))
+  }
+
+  pub async fn rename_external_agent(
+    &self,
+    id: String,
+    name: String,
+  ) -> Result<ManagerSnapshot, String> {
+    let name = name.trim().to_string();
+    if name.is_empty() {
+      return Err("名称不能为空".to_string());
+    }
+    let mut locked = self.inner.lock().await;
+    let agent = locked
+      .store
+      .external_agents
+      .iter_mut()
+      .find(|e| e.id == id)
+      .ok_or_else(|| "成员不存在".to_string())?;
+    agent.name = name;
+    save_store_atomic(&locked.store_path, &locked.store)?;
     Ok(Self::snapshot_from_locked(&locked))
   }
 
@@ -11238,6 +11335,18 @@ impl SessionManager {
       self.emit_snapshot(app, &snap);
 
       match workflow_mode {
+        GroupWorkflowMode::Captain if dispatch_jobs.len() >= 2 => {
+          let mgr = Arc::clone(self);
+          let app_handle = app.clone();
+          let gid = group_id.clone();
+          let uid = user_msg_id.clone();
+          let raw_content = trimmed.clone();
+          tauri::async_runtime::spawn(async move {
+            mgr
+              .run_group_captain_pipeline(app_handle, gid, uid, raw_content, dispatch_jobs)
+              .await;
+          });
+        }
         GroupWorkflowMode::Review if dispatch_jobs.len() >= 2 => {
           let mgr = Arc::clone(self);
           let app_handle = app.clone();
@@ -11314,6 +11423,211 @@ impl SessionManager {
 
       Ok(snap)
     }
+  }
+
+  /// 队长模式：队长拆解分发 -> 成员执行汇报 -> 队长汇总。
+  #[allow(clippy::too_many_arguments)]
+  async fn run_group_captain_pipeline(
+    self: &Arc<Self>,
+    app: AppHandle,
+    group_id: String,
+    user_msg_id: String,
+    raw_content: String,
+    dispatch_jobs: Vec<(usize, AccountKey, String, Option<String>, Option<ProviderId>)>,
+  ) {
+    if dispatch_jobs.is_empty() {
+      return;
+    }
+    let (captain_key, member_aliases) = {
+      let locked = self.inner.lock().await;
+      let group = locked.store.group_chats.iter().find(|g| g.id == group_id);
+      let captain = group
+        .and_then(|g| g.captain.clone())
+        .filter(|cap| dispatch_jobs.iter().any(|(_, k, _, _, _)| k == cap))
+        .unwrap_or_else(|| dispatch_jobs[0].1.clone());
+      let mut aliases: Vec<(AccountKey, String)> = Vec::new();
+      for (_, k, _, _, _) in &dispatch_jobs {
+        let alias = locked
+          .store
+          .accounts
+          .iter()
+          .find(|a| a.provider_id == k.provider_id && a.uuid == k.uuid)
+          .map(|a| a.alias.clone())
+          .or_else(|| {
+            locked
+              .store
+              .external_agents
+              .iter()
+              .find(|e| &e.account_key() == k)
+              .map(|e| e.name.clone())
+          })
+          .unwrap_or_else(|| k.uuid.chars().take(6).collect());
+        aliases.push((k.clone(), alias));
+      }
+      (captain, aliases)
+    };
+    let captain_job = dispatch_jobs
+      .iter()
+      .find(|(_, k, _, _, _)| *k == captain_key)
+      .cloned()
+      .unwrap_or_else(|| dispatch_jobs[0].clone());
+    let worker_jobs: Vec<_> = dispatch_jobs
+      .iter()
+      .filter(|(_, k, _, _, _)| *k != captain_key)
+      .cloned()
+      .collect();
+    let roster = member_aliases
+      .iter()
+      .filter(|(k, _)| *k != captain_key)
+      .map(|(_, alias)| format!("@{alias}"))
+      .collect::<Vec<_>>()
+      .join("、");
+    let assign_instruction = format!(
+      "你是本群队长（主 Agent）。请把用户任务拆解并分发给其他成员执行。可用成员：{roster}。\
+       输出格式：每行一条分工，写成「@成员名 子任务内容」。只输出分工清单，不要自己执行任务。"
+    );
+    let assignment = self
+      .run_group_member_turn_with_failover(
+        &app,
+        &group_id,
+        &captain_job.1,
+        &captain_job.2,
+        &user_msg_id,
+        &raw_content,
+        Some(&assign_instruction),
+        None,
+        None,
+        0,
+        captain_job.4.as_ref(),
+      )
+      .await
+      .map(|(_, text)| text)
+      .unwrap_or_default();
+
+    // 解析分工：@别名 子任务
+    let mut subtasks: Vec<(AccountKey, String, String, Option<ProviderId>)> = Vec::new();
+    for (key, alias) in &member_aliases {
+      if *key == captain_key {
+        continue;
+      }
+      let needle = format!("@{alias}");
+      let mut task_text: Option<String> = None;
+      for line in assignment.lines() {
+        if let Some(pos) = line.find(&needle) {
+          let rest = line[pos + needle.len()..]
+            .trim()
+            .trim_start_matches([':', '：', '-', ' '])
+            .trim()
+            .to_string();
+          if !rest.is_empty() {
+            task_text = Some(rest);
+            break;
+          }
+        }
+      }
+      if let Some(job) = worker_jobs.iter().find(|(_, k, _, _, _)| k == key) {
+        subtasks.push((
+          key.clone(),
+          job.2.clone(),
+          task_text.unwrap_or_else(|| raw_content.clone()),
+          job.4.clone(),
+        ));
+      }
+    }
+
+    // 成员并行执行并汇报
+    let mut handles = Vec::new();
+    for (key, msg_id, subtask, auto_ch) in subtasks {
+      let mgr = Arc::clone(self);
+      let app_handle = app.clone();
+      let gid = group_id.clone();
+      let uid = user_msg_id.clone();
+      let instruction = format!(
+        "队长分发给你的子任务：{subtask}\n请执行并汇报结果，结论先行，附关键证据。"
+      );
+      handles.push(tauri::async_runtime::spawn(async move {
+        let alias = key.uuid.chars().take(6).collect::<String>();
+        let reply = mgr
+          .run_group_member_turn_with_failover(
+            &app_handle,
+            &gid,
+            &key,
+            &msg_id,
+            &uid,
+            &subtask,
+            Some(&instruction),
+            None,
+            None,
+            0,
+            auto_ch.as_ref(),
+          )
+          .await;
+        (key, alias, reply.map(|(_, text)| text))
+      }));
+    }
+    let mut reports: Vec<String> = Vec::new();
+    for handle in handles {
+      if let Ok((key, _alias, reply)) = handle.await {
+        let name = member_aliases
+          .iter()
+          .find(|(k, _)| *k == key)
+          .map(|(_, a)| a.clone())
+          .unwrap_or_else(|| key.uuid.chars().take(6).collect());
+        reports.push(format!(
+          "【{name} 汇报】\n{}",
+          reply.unwrap_or_else(|| "（执行失败或无回复）".to_string())
+        ));
+      }
+    }
+
+    // 队长汇总：新建一条队长消息
+    let summary_msg_id = Uuid::new_v4().hyphenated().to_string();
+    let captain_alias = member_aliases
+      .iter()
+      .find(|(k, _)| *k == captain_key)
+      .map(|(_, a)| a.clone())
+      .unwrap_or_else(|| "队长".to_string());
+    {
+      let mut locked = self.inner.lock().await;
+      if let Some(group) = locked.store.group_chats.iter_mut().find(|g| g.id == group_id) {
+        group.messages.push(GroupChatMessage {
+          id: summary_msg_id.clone(),
+          role: "assistant".to_string(),
+          sender: Some(captain_key.clone()),
+          sender_name: captain_alias,
+          content: String::new(),
+          created_at_ms: now_ms(),
+          status: GroupReplyStatus::Queued,
+          targets: Vec::new(),
+          error: None,
+          stage_label: Some("队长汇总".to_string()),
+          hop_depth: 0,
+          auto_routed_channel: None,
+        });
+        let _ = save_store_atomic(&locked.store_path, &locked.store);
+        let snap = Self::snapshot_from_locked(&locked);
+        self.emit_snapshot(&app, &snap);
+      }
+    }
+    let summary_instruction = format!(
+      "你是队长。成员已执行完毕，汇报如下：\n{}\n请汇总成最终答复给用户：结论先行，合并重复，指出分歧与风险，不要逐条复述。",
+      reports.join("\n\n")
+    );
+    let _ = self
+      .run_group_member_turn_with_failover(
+        &app,
+        &group_id,
+        &captain_key,
+        &summary_msg_id,
+        &user_msg_id,
+        &raw_content,
+        Some(&summary_instruction),
+        None,
+        None,
+        0,
+        captain_job.4.as_ref(),
+      )
+      .await;
   }
 
   #[allow(clippy::too_many_arguments)]
@@ -12555,7 +12869,39 @@ impl SessionManager {
 
     match transport {
       ResolvedMemberTransport::WebView { .. } => {
-        #[cfg(not(desktop))]
+        #[cfg(target_os = "android")]
+        {
+          let _ = (fallback_stage_instruction, attachment);
+          let member_lock = {
+            let mut locked = self.inner.lock().await;
+            Arc::clone(
+              locked
+                .group_member_locks
+                .entry(member_key.clone())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+            )
+          };
+          let _member_guard = member_lock.lock_owned().await;
+          if let Ok(_permit) =
+            Arc::clone(&self.group_worker_semaphore).acquire_owned().await
+          {
+            self
+              .execute_android_webview_member_turn(
+                app,
+                group_id,
+                member_key,
+                msg_id,
+                user_msg_id,
+                raw_user_content,
+                stage_instruction,
+                hop_depth,
+              )
+              .await
+          } else {
+            None
+          }
+        }
+        #[cfg(all(not(desktop), not(target_os = "android")))]
         {
           let _ = (fallback_stage_instruction, attachment);
           self
@@ -12566,7 +12912,7 @@ impl SessionManager {
               GroupReplyStatus::Error,
               None,
               Some(Some(
-                "移动端暂不支持网页账号成员自动回复，已跳过（群聊暂仅 API 成员可用）".to_string(),
+                "此平台暂不支持网页账号成员自动回复，已跳过".to_string(),
               )),
               true,
             )
@@ -12642,6 +12988,308 @@ impl SessionManager {
           .await
       }
     }
+  }
+
+  /// 安卓：经后台 WebView 池执行网页 Agent 成员一轮对话。
+  #[cfg(target_os = "android")]
+  #[allow(clippy::too_many_arguments)]
+  async fn execute_android_webview_member_turn(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    group_id: &str,
+    member_key: &AccountKey,
+    msg_id: &str,
+    user_msg_id: &str,
+    raw_user_content: &str,
+    stage_instruction: Option<&str>,
+    hop_depth: u8,
+  ) -> Option<String> {
+    if !self
+      .update_group_message_state(
+        app,
+        group_id,
+        msg_id,
+        GroupReplyStatus::Sending,
+        None,
+        Some(None),
+        false,
+      )
+      .await
+    {
+      return None;
+    }
+    let Some(spec) = resolve_provider(&member_key.provider_id) else {
+      self
+        .update_group_message_state(
+          app,
+          group_id,
+          msg_id,
+          GroupReplyStatus::Error,
+          Some(String::new()),
+          Some(Some("未知 Agent 平台".to_string())),
+          true,
+        )
+        .await;
+      return None;
+    };
+    let Some((_, _, prompt_text, _fingerprint)) = self
+      .build_turn_prompt_for_member(
+        group_id,
+        member_key,
+        0,
+        msg_id,
+        user_msg_id,
+        raw_user_content,
+        stage_instruction,
+        hop_depth,
+      )
+      .await
+    else {
+      return None;
+    };
+    let adapter = {
+      let locked = self.inner.lock().await;
+      let host = url::Url::parse(&spec.info.entry_url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_string()))
+        .unwrap_or_default();
+      site_adapters::resolve_adapter_for_host(&locked.app_data_dir, &host)
+    };
+    let eval = |script: String, timeout_ms: u64| {
+      let app = app.clone();
+      let provider_id = member_key.provider_id.as_str().to_string();
+      let uuid = member_key.uuid.clone();
+      let entry_url = spec.info.entry_url.clone();
+      let allowed_hosts = spec.allowed_hosts.clone();
+      async move {
+        crate::platform::mobile::group_webview_eval(
+          &app,
+          &provider_id,
+          &uuid,
+          &entry_url,
+          allowed_hosts,
+          &script,
+          timeout_ms,
+        )
+        .await
+      }
+    };
+    let parse = |raw: &str| -> Option<serde_json::Value> {
+      if let Ok(inner) = serde_json::from_str::<String>(raw) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&inner) {
+          return Some(v);
+        }
+      }
+      serde_json::from_str::<serde_json::Value>(raw).ok()
+    };
+
+    // 发送（页面未就绪时重试）
+    let send_js = build_group_send_js(&adapter, msg_id, &prompt_text);
+    let mut send_res: Option<serde_json::Value> = None;
+    let mut last_err = String::new();
+    for attempt in 0..24 {
+      match eval(send_js.clone(), 45_000).await {
+        Ok(resp) => match parse(&resp.result) {
+          Some(v) => {
+            let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
+            let status = v.get("status").and_then(|x| x.as_str()).unwrap_or("error");
+            if ok || status != "no_composer" || attempt == 23 {
+              send_res = Some(v);
+              break;
+            }
+          }
+          None => {
+            last_err = "页面脚本无返回".to_string();
+          }
+        },
+        Err(e) => {
+          last_err = e;
+          if attempt == 23 {
+            break;
+          }
+        }
+      }
+      tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    }
+    let Some(send_res) = send_res else {
+      self
+        .update_group_message_state(
+          app,
+          group_id,
+          msg_id,
+          GroupReplyStatus::Error,
+          Some(String::new()),
+          Some(Some(if last_err.is_empty() {
+            "无法向该账号页面注入消息脚本".to_string()
+          } else {
+            last_err
+          })),
+          true,
+        )
+        .await;
+      return None;
+    };
+    if !send_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+      let status = send_res.get("status").and_then(|v| v.as_str()).unwrap_or("error");
+      let err_msg = send_res
+        .get("error")
+        .and_then(|v| v.as_str())
+        .unwrap_or("向该账号发送消息失败")
+        .to_string();
+      let final_status = if status == "logged_out" || status == "needs_auth" {
+        GroupReplyStatus::NeedsAuth
+      } else {
+        GroupReplyStatus::Error
+      };
+      self
+        .update_group_message_state(
+          app,
+          group_id,
+          msg_id,
+          final_status,
+          Some(String::new()),
+          Some(Some(err_msg)),
+          true,
+        )
+        .await;
+      return None;
+    }
+    if !self
+      .update_group_message_state(
+        app,
+        group_id,
+        msg_id,
+        GroupReplyStatus::Streaming,
+        Some(String::new()),
+        Some(None),
+        false,
+      )
+      .await
+    {
+      return None;
+    }
+    // 轮询回复
+    let poll_js = build_group_poll_js(&adapter, msg_id);
+    let mut last_text = String::new();
+    let mut last_transient = false;
+    for _ in 0..480 {
+      tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+      let Ok(resp) = eval(poll_js.clone(), 15_000).await else {
+        continue;
+      };
+      let Some(res) = parse(&resp.result) else {
+        continue;
+      };
+      let state = res.get("state").and_then(|v| v.as_str()).unwrap_or("streaming");
+      let is_transient = res.get("transient").and_then(|v| v.as_bool()).unwrap_or(false);
+      let raw_text = res
+        .get("text")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+      let text = if is_transient {
+        raw_text
+      } else {
+        Self::clean_extracted_reply_text(&raw_text)
+      };
+      let err_opt = res
+        .get("error")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+      match state {
+        "done" => {
+          let final_text = if !text.is_empty() {
+            text
+          } else if !last_transient {
+            last_text
+          } else {
+            String::new()
+          };
+          self
+            .update_group_message_state(
+              app,
+              group_id,
+              msg_id,
+              GroupReplyStatus::Done,
+              Some(final_text.clone()),
+              Some(None),
+              true,
+            )
+            .await;
+          return Some(final_text);
+        }
+        "needs_auth" => {
+          self
+            .update_group_message_state(
+              app,
+              group_id,
+              msg_id,
+              GroupReplyStatus::NeedsAuth,
+              Some(if text.is_empty() { last_text } else { text }),
+              Some(Some(
+                err_opt.unwrap_or_else(|| "检测到授权确认，请打开该账号页面处理".to_string()),
+              )),
+              true,
+            )
+            .await;
+          return None;
+        }
+        "error" | "stalled_retry" => {
+          self
+            .update_group_message_state(
+              app,
+              group_id,
+              msg_id,
+              GroupReplyStatus::Error,
+              Some(if text.is_empty() && !last_transient {
+                last_text
+              } else {
+                text
+              }),
+              Some(Some(
+                err_opt.unwrap_or_else(|| "生成回复失败或超时".to_string()),
+              )),
+              true,
+            )
+            .await;
+          return None;
+        }
+        _ => {
+          if !is_transient && !text.is_empty() && text != last_text {
+            last_text = text.clone();
+            last_transient = false;
+            if !self
+              .update_group_message_state(
+                app,
+                group_id,
+                msg_id,
+                GroupReplyStatus::Streaming,
+                Some(text),
+                None,
+                false,
+              )
+              .await
+            {
+              return None;
+            }
+          }
+        }
+      }
+    }
+    self
+      .update_group_message_state(
+        app,
+        group_id,
+        msg_id,
+        GroupReplyStatus::Error,
+        Some(if last_transient { String::new() } else { last_text }),
+        Some(Some("等待回复超时".to_string())),
+        true,
+      )
+      .await;
+    None
   }
 
   #[allow(clippy::too_many_arguments)]
@@ -13840,6 +14488,7 @@ mod tests {
       pending_cleanup: Vec::new(),
       group_chats: Vec::new(),
       external_agents: Vec::new(),
+        custom_providers: Vec::new(),
       settings: AppSettings::default(),
     };
     save_store_atomic(&store_path, &initial).unwrap();
@@ -13930,6 +14579,7 @@ mod tests {
       pending_cleanup: Vec::new(),
       group_chats: Vec::new(),
       external_agents: Vec::new(),
+        custom_providers: Vec::new(),
       settings: AppSettings::default(),
     };
     save_store_atomic(&store_path, &initial).unwrap();
@@ -14061,6 +14711,7 @@ mod tests {
       workflow_mode: GroupWorkflowMode::Parallel,
       max_relay_hops: 2,
       thread_bindings: Vec::new(),
+        captain: None,
       messages: vec![
         GroupChatMessage {
           id: "msg-old-removed".to_string(),
@@ -14128,6 +14779,7 @@ mod tests {
       pending_cleanup: Vec::new(),
       group_chats: vec![group],
       external_agents: Vec::new(),
+        custom_providers: Vec::new(),
       settings: AppSettings::default(),
     };
     save_store_atomic(&store_path, &initial).unwrap();
@@ -14348,6 +15000,7 @@ mod tests {
           thread_url: "https://muse.ai/c/bound-1".to_string(),
           updated_at_ms: 1,
         }],
+        captain: None,
       });
     }
 
@@ -14504,6 +15157,7 @@ mod tests {
       workflow_mode: GroupWorkflowMode::Parallel,
       max_relay_hops: 2,
       thread_bindings: Vec::new(),
+        captain: None,
     });
     let eligible = SessionManager::collect_group_eligible_members_locked(&locked, 0);
 
@@ -14629,6 +15283,7 @@ mod tests {
       workflow_mode: GroupWorkflowMode::Parallel,
       max_relay_hops: 2,
       thread_bindings: Vec::new(),
+        captain: None,
     });
     let eligible = SessionManager::collect_group_eligible_members_locked(&locked, 0);
 
@@ -14756,8 +15411,10 @@ mod tests {
         workflow_mode: GroupWorkflowMode::Parallel,
         max_relay_hops: 2,
         thread_bindings: vec![],
+        captain: None,
       }],
       external_agents: Vec::new(),
+        custom_providers: Vec::new(),
       settings: AppSettings::default(),
     };
     save_store_atomic(&store_path, &initial).unwrap();
@@ -14893,6 +15550,7 @@ mod tests {
       pending_cleanup: Vec::new(),
       group_chats: Vec::new(),
       external_agents: Vec::new(),
+        custom_providers: Vec::new(),
       settings: AppSettings::default(),
     };
     save_store_atomic(&store_path, &initial).unwrap();

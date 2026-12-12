@@ -1,4 +1,4 @@
-use crate::providers::ProviderId;
+use crate::providers::{CustomProviderRecord, ProviderId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
@@ -173,6 +173,7 @@ pub enum GroupWorkflowMode {
   Parallel,
   Review,
   A2aRelay,
+  Captain,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -275,6 +276,8 @@ pub struct GroupChatRecord {
   pub max_relay_hops: u8,
   #[serde(default)]
   pub thread_bindings: Vec<GroupThreadBinding>,
+  #[serde(default)]
+  pub captain: Option<AccountKey>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -289,6 +292,8 @@ pub struct AccountsStoreFile {
   #[serde(default)]
   pub external_agents: Vec<ExternalAgentRecord>,
   #[serde(default)]
+  pub custom_providers: Vec<CustomProviderRecord>,
+  #[serde(default)]
   pub settings: AppSettings,
 }
 
@@ -301,6 +306,7 @@ impl Default for AccountsStoreFile {
       pending_cleanup: Vec::new(),
       group_chats: Vec::new(),
       external_agents: Vec::new(),
+      custom_providers: Vec::new(),
       settings: AppSettings::default(),
     }
   }
@@ -1048,6 +1054,7 @@ fn migrate_from_value(root: Value) -> Result<(AccountsStoreFile, bool), String> 
         workflow_mode,
         max_relay_hops,
         thread_bindings,
+        captain: None,
       });
     }
   }
@@ -1060,6 +1067,7 @@ fn migrate_from_value(root: Value) -> Result<(AccountsStoreFile, bool), String> 
       pending_cleanup,
       group_chats,
       external_agents,
+      custom_providers: Vec::new(),
       settings,
     },
     dirty,

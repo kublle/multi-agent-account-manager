@@ -108,6 +108,21 @@ class HttpRequestArgs {
 }
 
 @InvokeArg
+class GroupWebviewEvalArgs {
+    var providerId: String = ""
+    var uuid: String = ""
+    var entryUrl: String = ""
+    var allowedHosts: Array<String> = emptyArray()
+    var script: String = ""
+    var timeoutMs: Long = 30000L
+}
+
+@InvokeArg
+class GroupWebviewReleaseArgs {
+    var uuid: String = ""
+}
+
+@InvokeArg
 class DownloadApkArgs {
     var url: String = ""
     var sha256: String? = null
@@ -749,6 +764,37 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                 invoke.reject(t.message ?: "无法打开扫码界面")
             }
         }
+    }
+
+    @Command
+    fun groupWebviewEval(invoke: Invoke) {
+        val args = invoke.parseArgs(GroupWebviewEvalArgs::class.java)
+        GroupWebViewPool.eval(
+            activity = activity,
+            providerId = args.providerId,
+            uuid = args.uuid,
+            entryUrl = args.entryUrl,
+            allowedHosts = args.allowedHosts.toList(),
+            script = args.script,
+            timeoutMs = args.timeoutMs,
+        ) { result, url, error ->
+            if (error != null) {
+                invoke.reject(error)
+            } else {
+                val ret = JSObject().apply {
+                    put("result", result ?: "")
+                    put("url", url ?: "")
+                }
+                invoke.resolve(ret)
+            }
+        }
+    }
+
+    @Command
+    fun groupWebviewRelease(invoke: Invoke) {
+        val args = invoke.parseArgs(GroupWebviewReleaseArgs::class.java)
+        GroupWebViewPool.release(args.uuid)
+        invoke.resolve(JSObject())
     }
 
     private fun computeSha256Hex(file: File): String {

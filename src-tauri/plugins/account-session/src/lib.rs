@@ -400,3 +400,54 @@ pub async fn download_and_install_apk(
     .await
     .map_err(|e| e.to_string())
 }
+
+#[cfg(target_os = "android")]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupWebviewEvalResponse {
+  pub result: String,
+  pub url: String,
+}
+
+/// 安卓后台 WebView 池：在指定账号的隔离 profile 页面里执行脚本（群聊自动发/收）。
+#[cfg(target_os = "android")]
+pub async fn group_webview_eval(
+  app: &AppHandle,
+  provider_id: &str,
+  uuid: &str,
+  entry_url: &str,
+  allowed_hosts: Vec<String>,
+  script: &str,
+  timeout_ms: u64,
+) -> Result<GroupWebviewEvalResponse, String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  bridge
+    .0
+    .run_mobile_plugin_async(
+      "groupWebviewEval",
+      serde_json::json!({
+        "providerId": provider_id,
+        "uuid": uuid,
+        "entryUrl": entry_url,
+        "allowedHosts": allowed_hosts,
+        "script": script,
+        "timeoutMs": timeout_ms,
+      }),
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "android")]
+pub async fn group_webview_release(app: &AppHandle, uuid: &str) -> Result<(), String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  bridge
+    .0
+    .run_mobile_plugin_async::<serde_json::Value>(
+      "groupWebviewRelease",
+      serde_json::json!({ "uuid": uuid }),
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}

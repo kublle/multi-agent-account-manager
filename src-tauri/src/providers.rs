@@ -53,11 +53,15 @@ impl ProviderId {
 
   pub fn parse(value: &str) -> Option<Self> {
     let clean = value.trim().to_ascii_lowercase();
-    if clean == "muse" || clean == "hark" || clean == "api" || clean == "cli" {
-      Some(Self(clean))
-    } else {
-      None
-    }
+    let valid = !clean.is_empty()
+      && clean.len() <= 32
+      && clean.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+      && clean.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if valid { Some(Self(clean)) } else { None }
+  }
+
+  pub fn from_slug(value: &str) -> Self {
+    Self(value.trim().to_ascii_lowercase())
   }
 }
 
@@ -142,19 +146,31 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
 }
 
 pub fn resolve_provider(id: &ProviderId) -> Option<ProviderSpec> {
-  if !id.is_builtin() {
-    return None;
+  if let Some(spec) = builtin_provider_specs().into_iter().find(|p| &p.info.id == id) {
+    return Some(spec);
   }
-  builtin_provider_specs()
-    .into_iter()
-    .find(|p| &p.info.id == id)
+  if let Some(rec) = custom_providers().into_iter().find(|r| r.id == id.as_str()) {
+    return Some(rec.to_spec());
+  }
+  preset_provider_specs().into_iter().find(|p| &p.info.id == id)
 }
 
 pub fn all_provider_infos() -> Vec<ProviderInfo> {
-  builtin_provider_specs()
+  let mut infos: Vec<ProviderInfo> = builtin_provider_specs()
     .into_iter()
     .map(|p| p.info)
-    .collect()
+    .collect();
+  for rec in custom_providers() {
+    if !infos.iter().any(|i| i.id.as_str() == rec.id) {
+      infos.push(rec.to_spec().info);
+    }
+  }
+  for spec in preset_provider_specs() {
+    if !infos.iter().any(|i| i.id == spec.info.id) {
+      infos.push(spec.info);
+    }
+  }
+  infos
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,4 +252,104 @@ pub fn is_verified_callback_origin(spec: &ProviderSpec, url: &Url) -> bool {
     .callback_origins
     .iter()
     .any(|allowed| allowed.eq_ignore_ascii_case(&origin))
+}
+
+/// 自定义 Agent 平台（通用接入）：爹地填任意网址即可加账号。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomProviderRecord {
+  pub id: String,
+  pub name: String,
+  pub entry_url: String,
+  #[serde(default)]
+  pub homepage_url: String,
+  #[serde(default)]
+  pub allowed_hosts: Vec<String>,
+  #[serde(default)]
+  pub quota_url: Option<String>,
+  #[serde(default)]
+  pub quota_json_path: Option<String>,
+  #[serde(default)]
+  pub created_at_ms: u64,
+}
+
+impl CustomProviderRecord {
+  pub fn to_spec(&self) -> ProviderSpec {
+    let host = Url::parse(&self.entry_url)
+      .ok()
+      .and_then(|u| u.host_str().map(|h| h.to_string()))
+      .unwrap_or_default();
+    let mut allowed = self.allowed_hosts.clone();
+    if !host.is_empty() && !allowed.iter().any(|h| h.eq_ignore_ascii_case(&host)) {
+      allowed.push(host.clone());
+    }
+    // 常见登录域名放行，避免 OAuth 跳转被拦
+    for extra in ["accounts.google.com", "appleid.apple.com", "login.microsoftonline.com"] {
+      if !allowed.iter().any(|h| h == extra) {
+        allowed.push(extra.to_string());
+      }
+    }
+    ProviderSpec {
+      info: ProviderInfo {
+        id: ProviderId::from_slug(&self.id),
+        name: self.name.clone(),
+        short_name: self.name.clone(),
+        enabled: true,
+        status_text: "已启用".to_string(),
+        entry_url: self.entry_url.clone(),
+        homepage_url: if self.homepage_url.is_empty() {
+          self.entry_url.clone()
+        } else {
+          self.homepage_url.clone()
+        },
+        callback_origins: if host.is_empty() {
+          Vec::new()
+        } else {
+          vec![format!("https://{host}")]
+        },
+        verified_methods: vec!["email".to_string()],
+      },
+      allowed_hosts: allowed,
+    }
+  }
+}
+
+/// 内置预设平台（下拉菜单）：网址确定的直接内置，其余走自定义保存。
+pub fn preset_provider_specs() -> Vec<ProviderSpec> {
+  let mk = |id: &str, name: &str, entry: &str, hosts: &[&str]| ProviderSpec {
+    info: ProviderInfo {
+      id: ProviderId::from_slug(id),
+      name: name.to_string(),
+      short_name: name.to_string(),
+      enabled: true,
+      status_text: "已启用".to_string(),
+      entry_url: entry.to_string(),
+      homepage_url: entry.to_string(),
+      callback_origins: vec![entry.trim_end_matches('/').to_string()],
+      verified_methods: vec!["email".to_string()],
+    },
+    allowed_hosts: hosts.iter().map(|h| h.to_string()).collect(),
+  };
+  vec![
+    mk("chatgpt", "ChatGPT", "https://chatgpt.com/", &["chatgpt.com", "openai.com", "auth.openai.com", "accounts.google.com", "appleid.apple.com"]),
+    mk("grok", "Grok", "https://grok.com/", &["grok.com", "x.ai", "accounts.x.ai", "x.com", "accounts.google.com", "appleid.apple.com"]),
+    mk("deepseek", "DeepSeek", "https://chat.deepseek.com/", &["chat.deepseek.com", "deepseek.com"]),
+    mk("gemini", "Gemini", "https://gemini.google.com/", &["gemini.google.com", "google.com", "accounts.google.com"]),
+    mk("claude", "Claude", "https://claude.ai/", &["claude.ai", "anthropic.com", "accounts.google.com", "appleid.apple.com"]),
+    mk("codex", "Codex", "https://chatgpt.com/codex", &["chatgpt.com", "openai.com", "auth.openai.com", "accounts.google.com", "appleid.apple.com"]),
+    mk("doubao", "豆包 Doubao", "https://www.doubao.com/chat/", &["doubao.com", "bytedance.com", "zijieapi.com"]),
+  ]
+}
+
+static CUSTOM_PROVIDERS: std::sync::RwLock<Vec<CustomProviderRecord>> =
+  std::sync::RwLock::new(Vec::new());
+
+pub fn set_custom_providers(list: Vec<CustomProviderRecord>) {
+  if let Ok(mut guard) = CUSTOM_PROVIDERS.write() {
+    *guard = list;
+  }
+}
+
+pub fn custom_providers() -> Vec<CustomProviderRecord> {
+  CUSTOM_PROVIDERS.read().map(|g| g.clone()).unwrap_or_default()
 }
