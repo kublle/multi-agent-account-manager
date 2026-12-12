@@ -61,6 +61,7 @@ const PLATFORM_PRESETS: Array<{ id: string; label: string; entryUrl: string }> =
   { id: "grok", label: "Grok", entryUrl: "https://grok.com/" },
   { id: "doubao", label: "豆包 Doubao", entryUrl: "https://www.doubao.com/chat/" },
   { id: "deepseek", label: "DeepSeek", entryUrl: "https://chat.deepseek.com/" },
+  { id: "deepseek-harness", label: "DeepSeek Harness", entryUrl: "" },
   { id: "gemini", label: "Gemini", entryUrl: "https://gemini.google.com/" },
   { id: "claude", label: "Claude", entryUrl: "https://claude.ai/" },
   { id: "xingchen", label: "星辰超级智能体", entryUrl: "" },
@@ -3488,21 +3489,17 @@ function render(): void {
     root.innerHTML = `
       <div class="mobile-shell">
         <div class="mobile-tabs">
-          ${snapshot.providers
-            .map(
-              (p) => `
-              <button class="mobile-tab ${!isGroupsView && p.id === provider.id ? "active" : ""}" data-provider="${escapeHtml(p.id)}" type="button">
-                ${renderProviderLogo(p, "mobile-tab-logo")}
-                <span>${escapeHtml(p.shortName)}</span>
-              </button>
-            `
-            )
-            .join("")}
-          <button id="mobile-group-tab-btn" class="mobile-tab ${isGroupsView ? "active" : ""}" type="button">
-            ${ICON_GROUP}
-            <span>群聊</span>
-            ${anyGroupNeedsAuth ? `<span class="warn-dot" aria-hidden="true"></span>` : ""}
-          </button>
+          <label class="mobile-provider-picker">
+            <span class="mobile-provider-picker-label">Agent</span>
+            <select id="mobile-provider-select" class="mobile-provider-select" aria-label="选择 Agent 平台">
+              ${snapshot.providers
+                .map(
+                  (p) => `<option value="${escapeHtml(p.id)}" ${!isGroupsView && p.id === provider.id ? "selected" : ""}>${escapeHtml(p.name)}${!p.enabled ? "（待接入）" : ""}</option>`
+                )
+                .join("")}
+              <option value="__groups__" ${isGroupsView ? "selected" : ""}>群聊${anyGroupNeedsAuth ? "（有账号需登录）" : ""}</option>
+            </select>
+          </label>
         </div>
         ${showMobileGroupChat
           ? `<div class="mobile-group-chat-pane">${renderGroupRightStage(snapshot)}${renderModal(snapshot, provider)}</div>`
@@ -3619,6 +3616,27 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       mobileGroupPane = "list";
       const targetId = state.activeGroupId ?? state.groupChats[0]?.id ?? null;
       await callCommand("select_group_chat", { groupId: targetId });
+    });
+
+  document
+    .querySelector<HTMLSelectElement>("#mobile-provider-select")
+    ?.addEventListener("change", async (ev) => {
+      const value = (ev.target as HTMLSelectElement).value;
+      if (value === "__groups__") {
+        if (viewMode === "groups") return;
+        if (modal.kind !== "none") await setModal({ kind: "none" });
+        viewMode = "groups";
+        mobileGroupPane = "list";
+        const targetId = state.activeGroupId ?? state.groupChats[0]?.id ?? null;
+        await callCommand("select_group_chat", { groupId: targetId });
+        return;
+      }
+      const nextId = value as ProviderId;
+      if (!nextId || (viewMode === "provider" && nextId === state.selectedProviderId)) return;
+      if (modal.kind !== "none") await setModal({ kind: "none" });
+      viewMode = "provider";
+      mobileGroupPane = "list";
+      await callCommand("select_provider", { providerId: nextId });
     });
 
   document.querySelectorAll<HTMLElement>("[data-provider]").forEach((btn) => {

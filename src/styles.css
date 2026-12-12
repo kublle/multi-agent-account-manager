@@ -289,6 +289,34 @@ body,
   object-fit: contain;
 }
 
+.mobile-provider-picker {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mobile-provider-picker-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-sub);
+  white-space: nowrap;
+}
+
+.mobile-provider-select {
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+  padding: 0 36px 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: #ffffff;
+  color: var(--text-main);
+  font-size: 14px;
+  font-weight: 600;
+}
+
 .column-header {
   height: 56px;
   min-height: 56px;
