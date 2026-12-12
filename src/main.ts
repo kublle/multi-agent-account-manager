@@ -72,6 +72,26 @@ const PLATFORM_PRESETS: Array<{ id: string; label: string; entryUrl: string }> =
   { id: "__custom__", label: "自定义网址", entryUrl: "" },
 ];
 
+// 顶部 Agent 下拉：爹地点名的全部平台都必须出现，未添加的也列出（点选打开添加弹窗预选）。
+// 已添加的用 snapshot.providers 的名称；自定义保存的平台（不在预设里）追加在后面。
+function topProviderOptions(snapshot: ManagerSnapshot): Array<{ id: string; label: string; added: boolean }> {
+  const byId = new Map(snapshot.providers.map((p) => [p.id as string, p]));
+  const options = PLATFORM_PRESETS.map((preset) => {
+    const existing = byId.get(preset.id);
+    return {
+      id: preset.id,
+      label: existing ? existing.name : `${preset.label}（未添加）`,
+      added: Boolean(existing),
+    };
+  });
+  for (const p of snapshot.providers) {
+    if (!PLATFORM_PRESETS.some((preset) => preset.id === p.id)) {
+      options.push({ id: p.id, label: p.name, added: true });
+    }
+  }
+  return options;
+}
+
 type ModalMode =
   | { kind: "none" }
   | ({ kind: "add"; providerId: ProviderId; platformChoice?: string; customNameDraft?: string; customUrlDraft?: string } & AccountDraft)
@@ -3493,9 +3513,9 @@ function render(): void {
           <label class="mobile-provider-picker">
             <span class="mobile-provider-picker-label">Agent</span>
             <select id="mobile-provider-select" class="mobile-provider-select" aria-label="选择 Agent 平台">
-              ${snapshot.providers
+              ${topProviderOptions(snapshot)
                 .map(
-                  (p) => `<option value="${escapeHtml(p.id)}" ${!isGroupsView && p.id === provider.id ? "selected" : ""}>${escapeHtml(p.name)}${!p.enabled ? "（待接入）" : ""}</option>`
+                  (opt) => `<option value="${escapeHtml(opt.id)}" ${!isGroupsView && opt.id === provider.id ? "selected" : ""}>${escapeHtml(opt.label)}</option>`
                 )
                 .join("")}
               <option value="__groups__" ${isGroupsView ? "selected" : ""}>群聊${anyGroupNeedsAuth ? "（有账号需登录）" : ""}</option>
@@ -3633,7 +3653,27 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         return;
       }
       const nextId = value as ProviderId;
-      if (!nextId || (viewMode === "provider" && nextId === state.selectedProviderId)) return;
+      if (!nextId) return;
+      const isAdded = state.providers.some((p) => p.id === nextId);
+      if (!isAdded) {
+        // 未添加的平台（星辰/DSH/WorkBuddy/DeepSeek Harness/自定义网址等）：打开添加弹窗并预选该平台
+        const preset = PLATFORM_PRESETS.find((preset) => preset.id === value);
+        viewMode = "provider";
+        mobileGroupPane = "list";
+        await setModal({
+          kind: "add",
+          providerId: value === "__custom__" ? state.selectedProviderId : nextId,
+          platformChoice: value,
+          customNameDraft: preset && !preset.entryUrl && value !== "__custom__" ? preset.label : "",
+          customUrlDraft: "",
+          draft: "",
+          proxyDraft: "",
+          timezoneDraft: "",
+          cookieDraft: "",
+        });
+        return;
+      }
+      if (viewMode === "provider" && nextId === state.selectedProviderId) return;
       if (modal.kind !== "none") await setModal({ kind: "none" });
       viewMode = "provider";
       mobileGroupPane = "list";
