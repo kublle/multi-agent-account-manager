@@ -1450,18 +1450,21 @@ function formatGroupPickerHint(
     : `支持网页账号与 API / CLI 混合协同（已选 ${selectedCount}/30）。`;
 }
 
-function onlineAgentEntries(state: ManagerSnapshot): Array<{ name: string; platform: string; status: string }> {
+function onlineAgentEntries(state: ManagerSnapshot): Array<{ name: string; platform: string; status: string; providerId?: string; uuid?: string; externalId?: string }> {
   const web = state.accounts
     .filter((a) => a.authState !== "logged_out" && !findAccountPageError(state, a))
     .map((a) => ({
       name: a.alias,
       platform: state.providers.find((p) => canonicalProviderId(p.id) === canonicalProviderId(a.providerId))?.name ?? a.providerId,
       status: a.authState === "authenticated" ? "已登录" : "在线",
+      providerId: a.providerId,
+      uuid: a.uuid,
     }));
   const external = (state.externalAgents ?? []).map((e) => ({
     name: e.name,
     platform: e.kind === "openai_api" ? "API Agent" : "CLI Agent",
     status: "已配置",
+    externalId: e.id,
   }));
   return [...web, ...external];
 }
@@ -1477,11 +1480,11 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
           <div class="modal-title">在线 Agent（${entries.length}）</div>
           <div class="online-agent-list">
             ${entries.length ? entries.map((e) => `
-              <div class="online-agent-row">
+              <button class="online-agent-row online-agent-enter" type="button" ${e.providerId && e.uuid ? `data-online-provider="${escapeHtml(e.providerId)}" data-online-uuid="${escapeHtml(e.uuid)}"` : `data-online-external="${escapeHtml(e.externalId ?? "")}"`} aria-label="进入 ${escapeHtml(e.name)}">
                 <span class="online-agent-dot" aria-hidden="true"></span>
-                <span class="online-agent-main"><strong>${escapeHtml(e.name)}</strong><small>${escapeHtml(e.platform)}</small></span>
-                <span class="online-agent-status">${escapeHtml(e.status)}</span>
-              </div>`).join("") : `<div class="modal-hint">当前没有在线账号，请先添加并登录 Agent。</div>`}
+                <span class="online-agent-main"><strong>${escapeHtml(e.name)}</strong><small>${escapeHtml(e.platform)} · 点击进入</small></span>
+                <span class="online-agent-status">${escapeHtml(e.status)} ›</span>
+              </button>`).join("") : `<div class="modal-hint">当前没有在线账号，请先添加并登录 Agent。</div>`}
           </div>
           <div class="modal-footer"><button id="modal-cancel-btn" class="btn primary" type="button">关闭</button></div>
         </div>
@@ -3802,6 +3805,25 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document.querySelector("#mobile-online-agents-btn")?.addEventListener("click", async () => {
     await setModal({ kind: "online-agents" });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-online-provider]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const pid = btn.dataset.onlineProvider;
+      const uuid = btn.dataset.onlineUuid;
+      if (!pid || !uuid) return;
+      await setModal({ kind: "none" });
+      viewMode = "provider";
+      mobileGroupPane = "list";
+      const alreadyWarm = state.warmAccounts.some((k) => k.providerId === pid && k.uuid === uuid);
+      await callCommand("switch_account", { providerId: pid, uuid }, alreadyWarm ? null : { providerId: pid, uuid });
+    });
+  });
+  document.querySelectorAll<HTMLElement>("[data-online-external]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const ext = (state.externalAgents ?? []).find((a) => a.id === btn.dataset.onlineExternal);
+      if (ext) await openExternalAgentsModal(ext);
+    });
   });
 
   document

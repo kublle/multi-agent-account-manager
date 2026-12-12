@@ -2805,7 +2805,9 @@ fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_text: &
 fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> String {
   let adapter_json = serde_json::to_string(adapter).unwrap_or_else(|_| "{}".to_string());
   let job_json = serde_json::to_string(job_id).unwrap_or_else(|_| "\"\"".to_string());
-  r#"(() => {
+  // 唯一轮询标记：发送脚本也含 __maamGroupJobs，安卓池绝不能靠它判轮询，
+  // 否则发送会跳过 ensurePageReady、在 about:blank 上报 page_loading（真机已复现）。
+  r#"/*__maamGroupPoll__*/(() => {
   try {
     const adapter = __ADAPTER__;
     const jobId = __JOB_ID__;
@@ -13986,7 +13988,7 @@ impl SessionManager {
         last_err = "等待页面就绪超时".to_string();
         break;
       }
-      match eval(send_js.clone(), remaining_ms.min(20_000)).await {
+      match eval(send_js.clone(), remaining_ms.min(45_000)).await {
         Ok(resp) => match parse(&resp.result) {
           Some(v) => {
             let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);

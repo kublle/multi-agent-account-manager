@@ -229,18 +229,21 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                 // poll 阶段跳过 ensurePageReady：任务上下文就在当前页，
                 // 每 2 秒轮询再等页面就绪只会把 poll 拖到超时/卡死；
                 // 页面若已刷新，poll 脚本自己会报任务上下文丢失。
-                val isPoll = script.contains("__maamGroupJobs")
+                val isPoll = script.contains("/*__maamGroupPoll__*/")
+                val evalStartedAt = SystemClock.elapsedRealtime()
                 val readyError = if (isPoll) {
                     null
                 } else {
-                    ensurePageReady(activity, entry, entryUrl, allowedHosts, timeoutMs)
+                    // 预留 5 秒给发送脚本本身，避免 ensure 吃满预算后桥超时竞态
+                    ensurePageReady(activity, entry, entryUrl, allowedHosts, (timeoutMs - 5_000L).coerceAtLeast(5_000L))
                 }
                 if (readyError != null) {
                     callback(null, currentUrl(entry), readyError)
                     return@execute
                 }
                 val wrapped = AutoApproveScript.script(autoApprove) + "\n" + script
-                val result = evalOnMain(entry, wrapped, timeoutMs)
+                val scriptBudgetMs = (timeoutMs - (SystemClock.elapsedRealtime() - evalStartedAt)).coerceIn(3_000L, timeoutMs)
+                val result = evalOnMain(entry, wrapped, scriptBudgetMs)
                 entry.lastUsedMs = SystemClock.elapsedRealtime()
                 mainHandler.post { flushCookies(entry.view) }
                 if (result == null) {
