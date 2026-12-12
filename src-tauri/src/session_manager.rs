@@ -2258,7 +2258,7 @@ fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_text: &
       if (type === 'hidden' || type === 'password' || type === 'email' || type === 'search') return false;
       const ph = ((el.getAttribute('placeholder') || el.getAttribute('aria-label') || '') + '').toLowerCase();
       if (/\b(search|filter)\b|搜索|筛选/.test(ph)) return false;
-      return isVisibleEl(el, 80, 16);
+      return isVisibleEl(el, 40, 12);
     };
 
     let composer = null;
@@ -2277,7 +2277,7 @@ fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_text: &
 
     if (!composer) {
       const rawComposers = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]'));
-      const candidates = rawComposers.filter((el) => isUsableComposer(el) && isVisibleEl(el, 100, 16));
+      const candidates = rawComposers.filter((el) => isUsableComposer(el) && isVisibleEl(el, 40, 12));
       candidates.sort((a, b) => {
         const score = (el) => {
           const r = el.getBoundingClientRect();
@@ -2315,7 +2315,7 @@ fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_text: &
           }
         }
       }
-      return JSON.stringify({ ok: false, status: 'no_composer', error: '当前页面未找到聊天输入框，请切换至该账号会话页检查' });
+      return JSON.stringify({ ok: false, status: 'no_composer', error: '当前页面未找到聊天输入框（' + host + path + ' ' + (document.title || '').slice(0, 40) + '），请切换至该账号会话页检查' });
     }
 
     const resolveChatColumn = (comp) => {

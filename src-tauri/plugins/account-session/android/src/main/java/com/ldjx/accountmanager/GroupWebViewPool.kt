@@ -192,9 +192,19 @@ object GroupWebViewPool {
                         .replace("; wv)", ")")
                         .replace(Regex("Version/\\d+(?:\\.\\d+)*\\s+"), "")
                 }
-                wv.visibility = View.INVISIBLE
+                // 必须 VISIBLE + 真实尺寸：INVISIBLE/1x1 容器会让页面 visibilityState=hidden、
+                // CSS 视口只有 ~120px，SPA 输入框不渲染或尺寸过小，群聊找不到输入框。
+                // 靠容器 alpha=0 隐藏，不挡触摸（容器不可点击、子视图不抢焦点）。
+                wv.visibility = View.VISIBLE
+                wv.alpha = 0f
                 wv.isFocusable = false
                 wv.isFocusableInTouchMode = false
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    runCatching {
+                        WebViewCompat.addDocumentStartJavaScript(wv, BACKGROUND_BOOT_SCRIPT, setOf("*"))
+                    }
+                }
+                wv.webChromeClient = android.webkit.WebChromeClient()
                 val entryRef = arrayOfNulls<Entry>(1)
                 wv.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(
@@ -208,6 +218,10 @@ object GroupWebViewPool {
                         if (hosts.isEmpty()) return false
                         return !AccountSessionCoordinator.hostMatchesAllowed(request.url, hosts) &&
                             !AccountSessionCoordinator.isGoogleOAuthHost(request.url)
+                    }
+
+                    override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                        entryRef[0]?.pageReady = false
                     }
 
                     override fun onPageFinished(view: WebView, url: String?) {
@@ -253,11 +267,17 @@ object GroupWebViewPool {
             if (wv.parent != null) return
             val decor = activity.window?.decorView as? ViewGroup ?: return
             val container = FrameLayout(activity)
-            container.layoutParams = FrameLayout.LayoutParams(1, 1)
+            container.layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
             container.alpha = 0f
             container.isClickable = false
             container.isFocusable = false
-            wv.layoutParams = FrameLayout.LayoutParams(360, 640)
+            wv.layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
             container.addView(wv)
             decor.addView(container)
         }
@@ -280,14 +300,25 @@ object GroupWebViewPool {
             entry.pageReady = false
             mainHandler.post { runCatching { entry.view.loadUrl(entryUrl) } }
         }
-        val deadline = SystemClock.elapsedRealtime() + timeoutMs.coerceAtLeast(15_000L)
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs.coerceAtLeast(20_000L)
+        var finishedAt = 0L
         while (SystemClock.elapsedRealtime() < deadline) {
             if (entry.pageReady) {
-                // 页面刚加载完，给 SPA 一点启动时间
-                Thread.sleep(800)
-                return null
+                if (finishedAt == 0L) finishedAt = SystemClock.elapsedRealtime()
+                // 等 SPA 真正渲染出输入框/登录框再注入，不能只等 onPageFinished
+                val probe = evalOnMain(
+                    entry,
+                    "(function(){try{var els=document.querySelectorAll('textarea,[contenteditable=\"true\"],[role=\"textbox\"],input[type=\"password\"],input[type=\"email\"]');" +
+                        "for(var i=0;i<els.length;i++){var r=els[i].getBoundingClientRect();" +
+                        "if(r.width>40&&r.height>12)return 'ui';}" +
+                        "return document.readyState==='complete'?'complete':'loading';}catch(e){return 'err';}})()",
+                    3_000L,
+                )
+                if (probe == "ui") return null
+                // 无输入框的页面（落地页等）等满 6 秒也放行，交给发送脚本判定登录态
+                if (SystemClock.elapsedRealtime() - finishedAt > 6_000L) return null
             }
-            Thread.sleep(200)
+            Thread.sleep(300)
         }
         return "账号页面加载超时，请先打开该账号确认已登录"
     }
@@ -308,6 +339,30 @@ object GroupWebViewPool {
         val ok = latch.await(timeoutMs.coerceAtLeast(5_000L), TimeUnit.MILLISECONDS)
         return if (ok) result else null
     }
+
+    // 文档开始注入：伪装可见 + rAF 兜底，避免隐藏页面 SPA 启动卡死、输入框不渲染
+    private const val BACKGROUND_BOOT_SCRIPT = """
+        (() => {
+          try {
+            Object.defineProperty(document, 'visibilityState', { get: () => 'visible', configurable: true });
+            Object.defineProperty(document, 'hidden', { get: () => false, configurable: true });
+          } catch (_) {}
+          try {
+            if (!window.__maamRafInstalled) {
+              window.__maamRafInstalled = true;
+              const origRaf = window.requestAnimationFrame ? window.requestAnimationFrame.bind(window) : null;
+              if (origRaf) {
+                window.requestAnimationFrame = (cb) => {
+                  let fired = false;
+                  const id = origRaf((ts) => { if (!fired) { fired = true; cb(ts); } });
+                  setTimeout(() => { if (!fired) { fired = true; cb(performance.now()); } }, 50);
+                  return id;
+                };
+              }
+            }
+          } catch (_) {}
+        })();
+    """
 
     /** evaluateJavascript 返回 JSON 编码的字符串，这里解一层。 */
     private fun decodeJsString(raw: String?): String? {
