@@ -4479,3 +4479,19 @@ body,
 .online-agent-main strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .online-agent-main small { color: var(--text-sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .online-agent-status { color: var(--online); font-size: 12px; font-weight: 600; white-space: nowrap; }
+
+/* 爹地 2026-12-14：群聊输入框上方整理——模式一行小胶囊、队长同行、点名一行横滑 */
+.mobile-shell .group-composer{gap:6px;padding:7px 10px 9px}
+.mobile-shell .group-workflow-bar{flex-wrap:nowrap;gap:6px;padding:0;overflow-x:auto;scrollbar-width:none}
+.mobile-shell .group-workflow-bar::-webkit-scrollbar,.mobile-shell .group-target-chips.grouped::-webkit-scrollbar{display:none}
+.mobile-shell .workflow-mode-group,.mobile-shell .workflow-hops-group{flex-wrap:nowrap;gap:4px;flex:0 0 auto}
+.mobile-shell .workflow-label{font-size:10.5px;margin:0 1px 0 0;white-space:nowrap}
+.mobile-shell .workflow-mode-btn,.mobile-shell .workflow-hop-btn{height:26px;padding:0 9px;font-size:11px;white-space:nowrap}
+.mobile-shell .captain-select{width:128px;height:26px;padding:0 24px 0 8px;font-size:11px;border-radius:999px}
+.mobile-shell .group-target-chips.grouped{align-items:center;gap:5px;padding:1px 0}
+.mobile-shell .group-target-chip{flex:0 0 auto;height:26px;padding:0 9px;white-space:nowrap}
+.mobile-shell .target-category-group{flex:0 0 auto}
+.mobile-shell .group-composer-hint{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:10.5px}
+.mobile-shell .group-input-row{gap:8px}
+.mobile-shell .group-chat-input{border-radius:14px}
+.mobile-shell .group-send-btn{border-radius:12px}
