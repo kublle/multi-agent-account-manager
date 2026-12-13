@@ -389,6 +389,8 @@ function modalOverlayClass(): string {
 const groupDrafts: Record<string, string> = {};
 const groupTargets: Record<string, AccountKey[]> = {};
 const groupAutoChannels: Record<string, string[]> = {};
+// 全体必须明确点选才生效；默认没选任何人=没喊，发送会被拦下
+const groupAllSelected: Record<string, boolean> = {};
 let newTopicConfirmGroupId: string | null = null;
 const groupScrollOffsets: Record<string, number> = {};
 let groupScrolledToBottom = true;
@@ -3027,7 +3029,8 @@ function formatComposerHintText(
   members: Array<{ key: AccountKey; alias: string; categoryId: string }>,
   workflowMode: GroupWorkflowMode = "parallel",
   maxRelayHops = 2,
-  selectedAutoChannels: Array<{ id: string; label: string }> = []
+  selectedAutoChannels: Array<{ id: string; label: string }> = [],
+  allSelected = false
 ): string {
   const inline = extractComposerAtMentions(draft, members);
   const modeSuffix =
@@ -3038,29 +3041,13 @@ function formatComposerHintText(
         : "";
   if (inline.hasMention) {
     if (inline.isAll) {
-      return `检测到 @全体成员：将按排队限流向全员转发${modeSuffix}`;
+      return `喊所有人：全体成员立刻响应${modeSuffix}`;
     }
-    const inlineCats = new Set(
-      inline.targets
-        .map((tk) => members.find((m) => sameAccountKey(m.key, tk))?.categoryId)
-        .filter((x): x is string => Boolean(x))
-    );
-    const extraAuto = selectedAutoChannels.filter((c) => !inlineCats.has(c.id));
-    if (workflowMode === "review") {
-      const reviewLabels = [
-        ...inline.labels.map((l) => `@${l}`),
-        ...extraAuto.map((c) => `${c.label}(自动)`),
-      ];
-      if (reviewLabels.length >= 2) {
-        return `检测到正文 @，评审流顺序：${formatReviewStageChain(reviewLabels)}`;
-      }
+    if (workflowMode === "review" && inline.labels.length >= 2) {
+      const reviewLabels = inline.labels.map((l) => `@${l}`);
+      return `检测到正文 @，评审流顺序：${formatReviewStageChain(reviewLabels)}`;
     }
-    if (extraAuto.length > 0) {
-      return `检测到正文 @${inline.labels.join("、@")}：将同时转发给 ${extraAuto
-        .map((c) => `${c.label}(自动选号)`)
-        .join("、")}${modeSuffix}`;
-    }
-    return `检测到正文 @${inline.labels.join("、@")}：将仅转发给被提及成员${modeSuffix}`;
+    return `只喊 @${inline.labels.join("、@")}：只有被喊的立刻响应，其他人不回${modeSuffix}`;
   }
   const hasExplicit = selectedTargets.length > 0;
   const hasAuto = selectedAutoChannels.length > 0;
@@ -3079,13 +3066,19 @@ function formatComposerHintText(
     }
     return `仅向 ${parts.join("、")} 发送${modeSuffix}`;
   }
+  if (allSelected) {
+    return `已明确选择全体成员：全体立刻响应${modeSuffix}（再点一次「全体成员」取消）`;
+  }
   if (workflowMode === "review") {
-    return "评审流模式：按成员顺序串行执行（初稿 → 交叉评审 → 综合定稿）；按顺序点选上方成员或在正文按顺序 @ 可自定义先后顺序";
+    return "喊谁谁回：评审流请按顺序 @点名，或明确点选成员/全体成员；没喊的不回";
   }
   if (workflowMode === "a2a_relay") {
-    return `A2A 接力模式：成员回复正文包含 @成员 将自动触发下一跳（上限 ${maxRelayHops} 跳）`;
+    return `喊谁谁回：先 @点名触发首跳，成员回复里 @谁谁接力（上限 ${maxRelayHops} 跳）；没喊的不回`;
   }
-  return "向全体成员发送（输入 @ 可点名，Enter 发送，Shift+Enter 换行）";
+  if (workflowMode === "captain") {
+    return "喊谁谁回：队长分发请 @全体成员，或 @队长及参与成员；没喊的不回";
+  }
+  return "喊谁谁回：@所有人全体立刻响应，@单个名字只有他响应；也可点选成员/全体/自动，没喊的不回";
 }
 
 function renderGroupMiddleContent(state: ManagerSnapshot, provider: ProviderInfo): string {
@@ -3298,13 +3291,18 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
     alias: m.alias,
     categoryId: resolveMemberCategory(state, m.key).id,
   }));
+  const allSelected =
+    Boolean(groupAllSelected[activeGroup.id]) &&
+    selectedTargets.length === 0 &&
+    selectedAutoIds.length === 0;
   const targetHint = formatComposerHintText(
     draftVal,
     selectedTargets,
     composerMembers,
     workflowMode,
     maxRelayHops,
-    selectedAutoChannels
+    selectedAutoChannels,
+    allSelected
   );
   const knowledgeCount =
     (activeGroup.sharedContext?.trim() ? 1 : 0) +
@@ -3553,7 +3551,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
           ` : ""}
         </div>
         <div class="group-target-chips grouped">
-          <button class="group-target-chip ${selectedTargets.length === 0 && selectedAutoIds.length === 0 ? "active" : ""}" data-group-target="all" type="button">全体成员</button>
+          <button class="group-target-chip ${allSelected ? "active" : ""}" data-group-target="all" type="button" title="明确点选后全体立刻响应；再点一次取消">全体成员</button>
           ${targetCategories
             .map((cat) => {
               const allCatSelected =
@@ -3615,7 +3613,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
               class="group-chat-input"
               rows="2"
               maxlength="4000"
-              placeholder="输入消息，输入 @ 可唤起成员点名（Enter 发送，Shift+Enter 换行）"
+              placeholder="喊谁谁回：@所有人全体响应，@名字只有他响应（Enter 发送）"
             >${escapeHtml(draftVal)}</textarea>
             <button id="group-send-btn" class="btn primary group-send-btn" type="button" ${groupSending ? "disabled" : ""}>${groupSending ? "发送中…" : "发送"}</button>
           </div>
@@ -4046,6 +4044,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     groupDrafts[gid] = "";
     groupTargets[gid] = [];
     groupAutoChannels[gid] = [];
+    groupAllSelected[gid] = false;
     await callCommand("start_group_new_topic", { groupId: gid, keepSharedContext });
   };
 
@@ -4136,8 +4135,13 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document.querySelector('[data-group-target="all"]')?.addEventListener("click", () => {
     if (!state.activeGroupId) return;
-    groupTargets[state.activeGroupId] = [];
-    groupAutoChannels[state.activeGroupId] = [];
+    const gid = state.activeGroupId;
+    const turningOn = !groupAllSelected[gid];
+    groupAllSelected[gid] = turningOn;
+    if (turningOn) {
+      groupTargets[gid] = [];
+      groupAutoChannels[gid] = [];
+    }
     rerenderPreservingScroll();
   });
 
@@ -4158,6 +4162,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         );
       }
       groupAutoChannels[gid] = currentAuto;
+      if (currentAuto.length > 0) groupAllSelected[gid] = false;
       rerenderPreservingScroll();
     });
   });
@@ -4191,6 +4196,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         groupTargets[gid] = current;
         groupAutoChannels[gid] = (groupAutoChannels[gid] ?? []).filter((c) => c !== catId);
       }
+      if ((groupTargets[gid] ?? []).length > 0) groupAllSelected[gid] = false;
       rerenderPreservingScroll();
     });
   });
@@ -4211,6 +4217,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         groupAutoChannels[gid] = (groupAutoChannels[gid] ?? []).filter((c) => c !== catId);
       }
       groupTargets[gid] = current;
+      if (current.length > 0) groupAllSelected[gid] = false;
       rerenderPreservingScroll();
     });
   });
@@ -4230,7 +4237,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     }));
     const inline = extractComposerAtMentions(raw, membersForMention);
     let chosenAutoChannels: string[] = [];
-    if (!inline.isAll) {
+    // 正文喊了谁就只有谁回：@单个名字不叠加自动，@所有人全体回
+    if (!inline.hasMention) {
       const explicitForConflict = inline.hasMention ? inline.targets : chosen;
       const conflictCats = new Set(
         explicitForConflict.map((t) => resolveMemberCategory(state, t).id)
@@ -4245,6 +4253,26 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       );
       groupAutoChannels[gid] = chosenAutoChannels;
     }
+    const explicitAll =
+      !inline.hasMention &&
+      Boolean(groupAllSelected[gid]) &&
+      chosen.length === 0 &&
+      chosenAutoChannels.length === 0;
+    if (!inline.hasMention && chosen.length === 0 && chosenAutoChannels.length === 0 && !explicitAll) {
+      if (snapshot) {
+        snapshot = {
+          ...snapshot,
+          notice:
+            "喊谁谁回：请先 @点名（@所有人则全体响应），或明确点选成员/全体成员/自动；没喊的成员不会回复",
+        };
+      }
+      render();
+      restoreScrollPosition();
+      return;
+    }
+    const effectiveTargets = explicitAll
+      ? (group?.members ?? []).map((m) => ({ providerId: m.providerId, uuid: m.uuid }))
+      : chosen;
     groupSending = true;
     forceGroupScrollBottom = true;
     groupDrafts[gid] = "";
@@ -4255,7 +4283,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       ok = await callCommand("send_group_message", {
         groupId: gid,
         content: raw,
-        targetMembers: chosen.length > 0 ? chosen : null,
+        targetMembers: effectiveTargets.length > 0 ? effectiveTargets : null,
         autoChannels: chosenAutoChannels.length > 0 ? chosenAutoChannels : null,
       });
     } finally {
@@ -4385,9 +4413,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         const validSelected = (groupTargets[activeGid] ?? []).filter((t) =>
           activeGroup.members.some((m) => sameAccountKey(m, t))
         );
-        if (validSelected.length === 0 && nextAuto.length === 0) {
-          document.querySelector('[data-group-target="all"]')?.classList.add("active");
-        }
+        void validSelected;
       }
     };
 
@@ -4408,7 +4434,10 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         composerMembers,
         activeWorkflowMode,
         activeRelayHops,
-        validAutoLabels
+        validAutoLabels,
+        Boolean(groupAllSelected[activeGid]) &&
+          validSelected.length === 0 &&
+          validAutoLabels.length === 0
       );
     };
 

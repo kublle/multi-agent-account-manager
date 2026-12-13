@@ -11620,8 +11620,14 @@ impl SessionManager {
       return Err("指定的 @成员当前未登录或不可用，请重新选择".to_string());
     }
 
+    // 喊谁谁回：正文单独 @ 一个名字时只有被喊者响应，
+    // 不再叠加此前选的自动渠道；@全体成员已在上方返回全员。
     let mut parsed_channels: Vec<ProviderId> = Vec::new();
-    for raw_ch in auto_channels.unwrap_or_default() {
+    for raw_ch in if has_inline_mentions {
+      Vec::new()
+    } else {
+      auto_channels.unwrap_or_default()
+    } {
       if let Some(pid) = ProviderId::parse(&raw_ch) {
         if !parsed_channels.contains(&pid) {
           parsed_channels.push(pid);
@@ -11659,11 +11665,12 @@ impl SessionManager {
       if !requested_keys.is_empty() {
         return Err("指定的 @成员当前未登录或不可用，请重新选择".to_string());
       }
-      return Ok(
-        eligible_members
-          .iter()
-          .map(|(k, a)| (k.clone(), a.clone(), None))
-          .collect(),
+      // 喊谁谁回：没喊任何人就不派发，没喊的成员不自动回复。
+      // 全体必须明确 @全体成员/@所有人 或点选「全体成员」，
+      // 自动必须明确点选自动渠道。
+      return Err(
+        "喊谁谁回：请先 @点名（@所有人则全体响应），或明确点选成员/全体成员/自动；没喊的成员不会回复"
+          .to_string(),
       );
     }
 
@@ -17009,8 +17016,7 @@ mod tests {
     });
     let eligible = SessionManager::collect_group_eligible_members_locked(&locked, 0);
 
-    // 显式点名 @Muse1 + 同时传 auto_channels=["muse", "hark"]：
-    // Muse 渠道与 @Muse1 互斥被过滤；跨渠道的 Hark 自动按最高剩余额度选中 Hark2
+    // 单独喊 @Muse1：只有 Muse1 响应，即使同时传 auto_channels 也不叠加其他人
     let routed = SessionManager::resolve_group_dispatch_targets_locked(
       &mut locked,
       "g-mutex-1",
@@ -17021,11 +17027,35 @@ mod tests {
       10_000,
     )
     .unwrap();
-    assert_eq!(routed.len(), 2);
+    assert_eq!(routed.len(), 1);
     assert_eq!(routed[0].0, m1);
     assert_eq!(routed[0].2, None);
-    assert_eq!(routed[1].0, h2);
-    assert_eq!(routed[1].2, Some(ProviderId::hark()));
+
+    // 喊所有人：全体立刻响应
+    let routed_all = SessionManager::resolve_group_dispatch_targets_locked(
+      &mut locked,
+      "g-mutex-1",
+      "@所有人 出来",
+      &eligible,
+      None,
+      None,
+      10_500,
+    )
+    .unwrap();
+    assert_eq!(routed_all.len(), eligible.len());
+
+    // 没喊任何人：不派发，没喊的不回
+    let err_none = SessionManager::resolve_group_dispatch_targets_locked(
+      &mut locked,
+      "g-mutex-1",
+      "大家好",
+      &eligible,
+      None,
+      None,
+      10_600,
+    )
+    .unwrap_err();
+    assert!(err_none.contains("喊谁谁回"));
 
     // 无正文 @，仅传 target_members=[Muse1] + auto_channels=["muse", "hark"]
     let routed_chip = SessionManager::resolve_group_dispatch_targets_locked(
