@@ -4322,9 +4322,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     const mentionCandidates: MentionCandidate[] = activeGroup
       ? [
           {
-            label: "全体成员",
-            sub: "向全部有效成员转发",
-            insert: "全体成员",
+            label: "所有人",
+            sub: "全体成员立刻响应",
+            insert: "所有人",
           },
           ...groupByMemberCategory(
             state,
