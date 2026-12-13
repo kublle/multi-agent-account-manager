@@ -246,9 +246,10 @@ body,
 .mobile-tabs {
   position: relative;
   display: flex;
-  background: var(--rail-bg);
+  align-items: center;
+  background: linear-gradient(180deg, var(--list-bg), var(--rail-bg));
   border-bottom: 1px solid var(--border);
-  padding: 8px 6px 8px 10px;
+  padding: 7px 8px;
   gap: 6px;
   overflow-x: auto;
   scrollbar-width: none;
@@ -291,8 +292,10 @@ body,
 }
 
 .mobile-provider-picker {
-  flex: 0 1 38%;
-  max-width: 168px;
+  /* 顶部下拉再收窄：给中间在线按钮和右侧 API/群聊留空间，长平台名省略号 */
+  flex: 0 1 30%;
+  max-width: 132px;
+  min-width: 96px;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -311,28 +314,34 @@ body,
   width: 100%;
   min-width: 0;
   /* 与右侧 API / 群聊按钮统一高度与圆角 */
-  height: 38px;
-  padding: 0 28px 0 12px;
-  border-radius: 9px;
-  border: 1px solid var(--border);
+  height: 36px;
+  padding: 0 24px 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
   background-color: var(--list-bg);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.9), rgba(241, 245, 249, 0.9)), url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-size: auto, 12px 12px;
   color-scheme: light;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
-  background-position: right 10px center;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+  background-position: center, right 8px center;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
   appearance: none;
   -webkit-appearance: none;
   color: var(--text-main);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
+  letter-spacing: 0.01em;
   text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
   outline: none;
+  cursor: pointer;
 }
 
 .mobile-provider-select:focus {
   border-color: var(--primary);
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15);
+  box-shadow: 0 0 0 3px var(--primary-soft);
 }
 
 .column-header {
@@ -2115,8 +2124,13 @@ body,
   border-color: var(--border-strong);
   color: var(--text-main);
   color-scheme: dark;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-image: linear-gradient(180deg, #232d42, #1c2436), url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-size: auto, 12px 12px;
+  background-position: center, right 8px center;
   box-shadow: none;
+}
+:root[data-theme="dark"] .mobile-tabs {
+  background: linear-gradient(180deg, #161d2c, var(--rail-bg));
 }
 
 :root[data-theme="dark"] .mobile-top-btn:not(.active) {
@@ -4406,21 +4420,28 @@ body,
 
 .mobile-top-btn {
   flex: 0 0 auto;
-  height: 38px;
-  padding: 0 14px;
-  border-radius: 9px;
-  border: 1px solid var(--border);
-  background: #ffffff;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: linear-gradient(180deg, #ffffff, #f1f5f9);
   color: var(--text-main);
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+  transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.mobile-top-btn:active {
+  transform: translateY(0.5px);
+  box-shadow: none;
 }
 .mobile-top-btn.active {
-  background: var(--primary);
+  background: linear-gradient(180deg, #1a74e8, var(--primary));
   color: #ffffff;
   border-color: var(--primary);
+  box-shadow: 0 2px 6px rgba(0, 100, 224, 0.28);
 }
 /* 爹地要求：右上角 API / 群聊靠右对齐，贴右边 */
 #mobile-api-btn {
@@ -4430,7 +4451,7 @@ body,
 .mobile-online-btn {
   position: absolute;
   left: 50%;
-  top: 8px;
+  top: 7px;
   transform: translateX(-50%);
   display: inline-flex;
   align-items: center;

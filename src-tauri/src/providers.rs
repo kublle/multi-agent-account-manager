@@ -404,7 +404,25 @@ pub fn preset_provider_specs() -> Vec<ProviderSpec> {
     },
     allowed_hosts: hosts.iter().map(|h| h.to_string()).collect(),
   };
+  // 入口为登录页、官网为首页的平台（Today AI）：entry 决定添加账号打开的
+  // 登录入口，homepage 保留官网；allowed_hosts 放行 todayai.cn 全子域，
+  // 多账号隔离走通用 uuid profile，与其他网页平台一致。
+  let mk_home = |id: &str, name: &str, entry: &str, home: &str, hosts: &[&str]| ProviderSpec {
+    info: ProviderInfo {
+      id: ProviderId::from_slug(id),
+      name: name.to_string(),
+      short_name: name.to_string(),
+      enabled: true,
+      status_text: "已启用".to_string(),
+      entry_url: entry.to_string(),
+      homepage_url: home.to_string(),
+      callback_origins: origin_of(entry).into_iter().collect(),
+      verified_methods: vec!["email".to_string(), "phone".to_string()],
+    },
+    allowed_hosts: hosts.iter().map(|h| h.to_string()).collect(),
+  };
   vec![
+    mk_home("todayai", "Today AI", "https://todayai.cn/login", "https://todayai.cn/", &["todayai.cn", "accounts.google.com", "appleid.apple.com", "github.com", "weixin.qq.com", "qq.com", "alipay.com", "weibo.com", "baidu.com"]),
     mk("chatgpt", "ChatGPT", "https://chatgpt.com/", &["chatgpt.com", "openai.com", "auth.openai.com", "accounts.google.com", "appleid.apple.com", "login.microsoftonline.com", "login.live.com"]),
     mk("grok", "Grok", "https://grok.com/", &["grok.com", "x.ai", "accounts.x.ai", "x.com", "accounts.google.com", "appleid.apple.com", "github.com"]),
     mk("deepseek", "DeepSeek", "https://chat.deepseek.com/", &["chat.deepseek.com", "deepseek.com", "accounts.google.com", "weixin.qq.com", "qq.com"]),
@@ -456,6 +474,7 @@ mod tests {
       "codex",
       "dsh",
       "workbuddy",
+      "todayai",
     ] {
       let spec = resolve_provider(&ProviderId::from_slug(id))
         .unwrap_or_else(|| panic!("平台 {id} 缺服务配置"));
@@ -480,12 +499,19 @@ mod tests {
       xingchen.info.callback_origins,
       vec!["https://agent.teleai.com.cn".to_string()]
     );
+    // Today AI：登录入口/官网/域名放行，排在预设靠前。
+    let todayai = resolve_provider(&ProviderId::from_slug("todayai")).unwrap();
+    assert_eq!(todayai.info.entry_url, "https://todayai.cn/login");
+    assert_eq!(todayai.info.homepage_url, "https://todayai.cn/");
+    assert!(todayai.allowed_hosts.iter().any(|h| h == "todayai.cn"));
+    assert_eq!(preset_provider_specs()[0].info.id.as_str(), "todayai");
+    assert!(is_reserved_provider_slug("todayai"));
     assert!(is_reserved_provider_slug("chatgpt"));
     assert!(is_reserved_provider_slug("muse"));
     assert!(!is_reserved_provider_slug("dsh"));
     assert!(!is_reserved_provider_slug("my-agent"));
     // 有托管登录页的平台必须有入口网址；自部署的 DSH 允许先占位。
-    for id in ["chatgpt", "grok", "doubao", "xiaodou", "deepseek", "gemini", "claude", "xingchen", "codex", "workbuddy"] {
+    for id in ["chatgpt", "grok", "doubao", "xiaodou", "deepseek", "gemini", "claude", "xingchen", "codex", "workbuddy", "todayai"] {
       let spec = resolve_provider(&ProviderId::from_slug(id)).unwrap();
       assert!(!spec.info.entry_url.is_empty(), "平台 {id} 缺入口网址");
       assert!(!spec.allowed_hosts.is_empty(), "平台 {id} 缺放行域名");

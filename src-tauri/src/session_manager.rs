@@ -60,6 +60,49 @@ const GROUP_POLL_DEADLINE_SECS: u64 = 180;
 /// 成员锁 + 工作信号量的排队总上限（秒）：超时消息落 Error 并释放，
 /// 绝不让 Queued/Sending 消息无限等锁。
 const GROUP_QUEUE_ACQUIRE_TIMEOUT_SECS: u64 = 180;
+/// 流式快照节流（毫秒）：原 1500ms 让首字/增量最迟晚 1.5 秒才上屏；
+/// 350ms 约每成员 3 帧/秒，配合前端 150ms 合并渲染，早显示且不压垮主线程。
+const GROUP_STREAM_EMIT_THROTTLE_MS: u64 = 350;
+/// 队长模式单个成员汇报等待上限（秒）：超时按降级处理，队长先汇总，
+/// 成员迟到回复仍会落到它自己的消息气泡，不拖全队。
+const CAPTAIN_WORKER_WAIT_SECS: u64 = 150;
+/// 队长模式成员失败有限重试次数（不含首次）。
+const CAPTAIN_WORKER_MAX_RETRIES: usize = 1;
+
+/// 成员汇报验收结果（队长汇总前检查用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MemberReportVerdict {
+  /// 结论可用，直接进汇总。
+  Pass,
+  /// 有内容但过短/缺证据：不重问（避免重复发送），汇总时标注待核实。
+  Weak,
+  /// 空/失败占位：可有限重试，重试仍失败则降级标注缺失。
+  Fail,
+}
+
+fn validate_member_report(text: Option<&str>) -> (MemberReportVerdict, &'static str) {
+  let Some(raw) = text else {
+    return (MemberReportVerdict::Fail, "无回复（执行失败或超时）");
+  };
+  let t = raw.trim();
+  if t.is_empty() {
+    return (MemberReportVerdict::Fail, "回复为空");
+  }
+  if t.contains("执行失败或无回复") || t.contains("（执行失败") {
+    return (MemberReportVerdict::Fail, "失败占位文本");
+  }
+  let chars = t.chars().count();
+  if chars < 10 {
+    return (MemberReportVerdict::Weak, "汇报过短，可能未完成子任务");
+  }
+  let has_evidence = ["证据", "依据", "因为", "数据", "来源", "http", "结论", "风险", "未完成"]
+    .iter()
+    .any(|k| t.contains(k));
+  if chars < 40 && !has_evidence {
+    return (MemberReportVerdict::Weak, "汇报较短且未附证据/依据");
+  }
+  (MemberReportVerdict::Pass, "验收通过")
+}
 
 /// 占位额度文案判定（模式匹配）：这类文案只是"还没识别到"，绝不能覆盖
 /// 已同步到的真实 quota_text / quota_percent / quota_detail。
@@ -2336,6 +2379,22 @@ fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_text: &
     for (const inp of loginInputs) {
       if (isVisibleEl(inp, 40, 18)) { hasLoginForm = true; break; }
     }
+    if (!hasLoginForm) {
+      // 手机号+验证码登录（如 Today AI）：tel/验证码输入框 + 登录文案才算
+      // 登录表单。hasLoginForm 只在找不到聊天输入框时才被采信，已登录页
+      // 带手机号框（豆包教训）不会误判掉线、不会清成员。
+      const phoneInputs = document.querySelectorAll('input[type="tel"], input[autocomplete="one-time-code"], input[placeholder*="手机"], input[placeholder*="验证码"]');
+      let hasPhoneInput = false;
+      for (const inp of phoneInputs) {
+        if (isVisibleEl(inp, 40, 18)) { hasPhoneInput = true; break; }
+      }
+      if (hasPhoneInput) {
+        const bodyTxt0 = (document.body && document.body.innerText) || '';
+        if (/登录|验证码|手机号码|手机号/.test(bodyTxt0.slice(0, 2000))) {
+          hasLoginForm = true;
+        }
+      }
+    }
 
     const isUsableComposer = (el) => {
       if (!el || el.disabled || el.readOnly) return false;
@@ -3506,11 +3565,14 @@ fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> String {
       const looksIncomplete =
         (job.lastText.length < 24 && !/[。！？.!?]$/.test(job.lastText))
         || /(?:[:：\-—*•]|^(?:#{1,6}\s+|\d+[.、]\s*)[^\n。！？.!?]{1,28})$/.test(lastLine);
+      // 稳定判定收紧（v0.3.2）：neededStable 只在无生成信号/无 DOM 变化时
+      // 才落定，生成中仍被 effectiveGenerating 挡住，故缩短不会截断流式输出；
+      // 异步 Agent 保留较长窗口防分段到达被误判完成。
       const neededStableMs = isAsyncAgent
-        ? (looksIncomplete ? 9000 : (job.lastText.length < 40 ? 6000 : 4500))
-        : (looksIncomplete ? 3600 : (job.lastText.length < 24 ? 1800 : 1400));
-      const quietFallbackMs = Math.max(neededStableMs + 1500, isAsyncAgent ? 7500 : 4200);
-      const noDomFallbackMs = Math.max(neededStableMs + 2000, isAsyncAgent ? 9000 : 4800);
+        ? (looksIncomplete ? 7000 : (job.lastText.length < 40 ? 4500 : 3200))
+        : (looksIncomplete ? 2600 : (job.lastText.length < 24 ? 1300 : 900));
+      const quietFallbackMs = Math.max(neededStableMs + 1200, isAsyncAgent ? 6000 : 3200);
+      const noDomFallbackMs = Math.max(neededStableMs + 1500, isAsyncAgent ? 7500 : 3800);
       const hardStableCapMs = isAsyncAgent ? 30000 : 22000;
       if (
         (!effectiveGenerating && stableMs >= neededStableMs)
@@ -4263,6 +4325,9 @@ pub struct SessionManager {
   recent_downloads: std::sync::Mutex<HashMap<u64, PathBuf>>,
   #[cfg_attr(not(desktop), allow(dead_code))]
   group_worker_semaphore: Arc<tokio::sync::Semaphore>,
+  /// 轻量成员（小豆原生/API/CLI）独立信号量：不占后台 WebView 的 2 个槽位，
+  /// 避免 API 成员排队挡住网页成员（反之亦然），并行度更高且不增后台页内存。
+  group_light_semaphore: Arc<tokio::sync::Semaphore>,
   inner: Mutex<InnerState>,
 }
 
@@ -4295,6 +4360,7 @@ impl SessionManager {
       #[cfg(desktop)]
       recent_downloads: std::sync::Mutex::new(HashMap::new()),
       group_worker_semaphore: Arc::new(tokio::sync::Semaphore::new(GROUP_MAX_CONCURRENT_WORKERS)),
+      group_light_semaphore: Arc::new(tokio::sync::Semaphore::new(4)),
       inner: Mutex::new(InnerState {
         store_path,
         app_data_dir,
@@ -10611,7 +10677,7 @@ impl SessionManager {
     group_id: Option<String>,
   ) -> Result<ManagerSnapshot, String> {
     let next_seq = self.current_seq.fetch_add(1, Ordering::SeqCst) + 1;
-    let (snap, group_name) = {
+    let (snap, group_name, prewarm_members) = {
       let mut locked = self.inner.lock().await;
       let cleaned_id = group_id
         .map(|s| s.trim().to_string())
@@ -10635,10 +10701,20 @@ impl SessionManager {
       locked.active_group_id = resolved.as_ref().map(|g| g.id.clone());
       #[cfg(desktop)]
       Self::apply_desktop_layout_locked(app, &locked);
-      (Self::snapshot_from_locked(&locked), resolved.map(|g| g.name))
+      let members = resolved
+        .as_ref()
+        .map(|g| g.members.clone())
+        .unwrap_or_default();
+      (
+        Self::snapshot_from_locked(&locked),
+        resolved.map(|g| g.name),
+        members,
+      )
     };
 
     Self::set_group_window_title(app, group_name.as_deref());
+    // 进群即预热前 2 个网页成员后台页，用户打字期间页面已就绪。
+    self.spawn_android_group_prewarm(app, prewarm_members);
     Ok(snap)
   }
 
@@ -11772,11 +11848,8 @@ impl SessionManager {
             let uid = user_msg_id.clone();
             let raw_content = trimmed.clone();
             let visited = initial_visited.clone();
+            let _ = order_idx;
             tauri::async_runtime::spawn(async move {
-              if order_idx > 0 {
-                tokio::time::sleep(std::time::Duration::from_millis((order_idx as u64) * 40))
-                  .await;
-              }
               mgr
                 .run_group_a2a_chain(
                   app_handle,
@@ -11799,11 +11872,8 @@ impl SessionManager {
             let gid = group_id.clone();
             let uid = user_msg_id.clone();
             let raw_content = trimmed.clone();
+            let _ = order_idx;
             tauri::async_runtime::spawn(async move {
-              if order_idx > 0 {
-                tokio::time::sleep(std::time::Duration::from_millis((order_idx as u64) * 40))
-                  .await;
-              }
               let _ = mgr
                 .run_group_member_turn_with_failover(
                   &app_handle,
@@ -11885,9 +11955,17 @@ impl SessionManager {
       .map(|(_, alias)| format!("@{alias}"))
       .collect::<Vec<_>>()
       .join("、");
+    // 队长拆解期间并行预热成员后台页，成员开工时页面已就绪（安卓）。
+    self.spawn_android_group_prewarm(
+      &app,
+      worker_jobs.iter().map(|(_, k, _, _, _)| k.clone()).collect(),
+    );
+    // 派单契约：任务/范围/交付格式/截止四要素齐全，成员才知道做什么、
+    // 不做什么、交什么、何时交；单行格式保持可解析。
     let assign_instruction = format!(
       "你是本群队长（主 Agent）。请把用户任务拆解并分发给其他成员执行。可用成员：{roster}。\
-       输出格式：每行一条分工，写成「@成员名 子任务内容」。只输出分工清单，不要自己执行任务。"
+       输出格式：每行一条派单契约，严格写成「@成员名 【任务】具体子任务｜【范围】只做…，不做…｜【交付】结论+关键证据+风险/未完成项｜【截止】本轮内汇报，超时先交已有证据」。\
+       每位成员恰好一行，子任务互不重叠、合起来覆盖用户任务。只输出派单清单，不要自己执行任务。"
     );
     let assignment = self
       .run_group_member_turn_with_failover(
@@ -11938,7 +12016,15 @@ impl SessionManager {
       }
     }
 
-    // 成员并行执行并汇报
+    // 派单验收：队长无输出/未按契约派单时降级为每位成员领原任务，
+    // 流程不中断，汇总时注明派单降级。
+    let assignment_degraded = assignment.trim().is_empty()
+      || !member_aliases
+        .iter()
+        .any(|(k, alias)| *k != captain_key && assignment.contains(&format!("@{alias}")));
+
+    // 成员并行执行并汇报：单成员失败只影响自己，有限重试后降级标注，
+    // 不拖全队；等待超时同样降级，迟到回复仍落其消息气泡。
     let mut handles = Vec::new();
     for (key, msg_id, subtask, auto_ch) in subtasks {
       let mgr = Arc::clone(self);
@@ -11946,40 +12032,95 @@ impl SessionManager {
       let gid = group_id.clone();
       let uid = user_msg_id.clone();
       let instruction = format!(
-        "队长分发给你的子任务：{subtask}\n请执行并汇报结果，结论先行，附关键证据。"
+        "队长派单契约：{subtask}\n\
+         执行要求：只做契约【范围】内的事，范围外发现的问题只在汇报里提示、不擅自扩大。\
+         汇报格式（验收标准）：【结论】一句话结论；【证据】关键依据/数据/来源；【风险与未完成】没有就写无。\
+         截止：本轮内汇报；做不完先交已有证据并写明未完成项，不要沉默。"
       );
       handles.push(tauri::async_runtime::spawn(async move {
-        let alias = key.uuid.chars().take(6).collect::<String>();
-        let reply = mgr
-          .run_group_member_turn_with_failover(
-            &app_handle,
-            &gid,
-            &key,
-            &msg_id,
-            &uid,
-            &subtask,
-            Some(&instruction),
-            None,
-            None,
-            0,
-            auto_ch.as_ref(),
-          )
-          .await;
-        (key, alias, reply.map(|(_, text)| text))
+        let mut attempt = 0usize;
+        let reply = loop {
+          let inst = if attempt == 0 {
+            instruction.clone()
+          } else {
+            format!(
+              "{instruction}\n（重试 {attempt}：上次汇报未通过验收，请按汇报格式重新执行并完整汇报。）"
+            )
+          };
+          let r = mgr
+            .run_group_member_turn_with_failover(
+              &app_handle,
+              &gid,
+              &key,
+              &msg_id,
+              &uid,
+              &subtask,
+              Some(&inst),
+              None,
+              None,
+              0,
+              auto_ch.as_ref(),
+            )
+            .await
+            .map(|(_, text)| text);
+          let (verdict, _) = validate_member_report(r.as_deref());
+          // 仅 Fail（空/失败）有限重试；Weak 不重问，避免重复发送刷屏。
+          if verdict != MemberReportVerdict::Fail || attempt >= CAPTAIN_WORKER_MAX_RETRIES {
+            break r;
+          }
+          attempt += 1;
+          // 重试前把消息复位为排队态，清掉失败占位，成员保留不变。
+          let _ = mgr
+            .update_group_message_state(
+              &app_handle,
+              &gid,
+              &msg_id,
+              GroupReplyStatus::Queued,
+              Some(String::new()),
+              Some(None),
+              true,
+            )
+            .await;
+        };
+        (key, reply)
       }));
     }
     let mut reports: Vec<String> = Vec::new();
+    let mut acceptance_lines: Vec<String> = Vec::new();
     for handle in handles {
-      if let Ok((key, _alias, reply)) = handle.await {
-        let name = member_aliases
-          .iter()
-          .find(|(k, _)| *k == key)
-          .map(|(_, a)| a.clone())
-          .unwrap_or_else(|| key.uuid.chars().take(6).collect());
-        reports.push(format!(
-          "【{name} 汇报】\n{}",
-          reply.unwrap_or_else(|| "（执行失败或无回复）".to_string())
-        ));
+      // 单成员等待上限：超时降级先汇总，不让一个成员拖住全队。
+      let outcome =
+        tokio::time::timeout(std::time::Duration::from_secs(CAPTAIN_WORKER_WAIT_SECS), handle)
+          .await;
+      match outcome {
+        Ok(Ok((key, reply))) => {
+          let name = member_aliases
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, a)| a.clone())
+            .unwrap_or_else(|| key.uuid.chars().take(6).collect());
+          let (verdict, reason) = validate_member_report(reply.as_deref());
+          let verdict_label = match verdict {
+            MemberReportVerdict::Pass => "通过",
+            MemberReportVerdict::Weak => "待核实",
+            MemberReportVerdict::Fail => "缺失（已重试仍失败，降级）",
+          };
+          acceptance_lines.push(format!("- {name}：{verdict_label}（{reason}）"));
+          reports.push(format!(
+            "【{name} 汇报｜验收{verdict_label}】\n{}",
+            reply.unwrap_or_else(|| "（执行失败或无回复）".to_string())
+          ));
+        }
+        Ok(Err(_)) => {
+          acceptance_lines.push("- 某成员：缺失（任务异常，降级）".to_string());
+          reports.push("【成员汇报｜验收缺失】\n（执行异常）".to_string());
+        }
+        Err(_) => {
+          acceptance_lines.push(format!(
+            "- 某成员：超时未汇报（>{CAPTAIN_WORKER_WAIT_SECS} 秒，降级先汇总）"
+          ));
+          reports.push("【成员汇报｜验收超时】\n（超时未汇报，迟到回复见其消息气泡）".to_string());
+        }
       }
     }
 
@@ -12012,11 +12153,20 @@ impl SessionManager {
         self.emit_snapshot(&app, &snap);
       }
     }
+    // 汇总前检查：验收清单随汇报一起给队长，缺失/待核实不得编造补齐。
     let summary_instruction = format!(
-      "你是队长。成员已执行完毕，汇报如下：\n{}\n请汇总成最终答复给用户：结论先行，合并重复，指出分歧与风险，不要逐条复述。",
+      "你是队长。汇总前先核对验收清单：\n{}\n{}\n成员汇报如下：\n{}\n\
+       请汇总成最终答复给用户：结论先行，合并重复，指出分歧与风险，不要逐条复述。\
+       验收为缺失/超时的成员内容不得编造，明确写出该部分缺失；待核实内容标注需核实。",
+      acceptance_lines.join("\n"),
+      if assignment_degraded {
+        "注意：本次派单未按契约完成，已降级为成员各自领原任务，汇总时请去重并注明。"
+      } else {
+        ""
+      },
       reports.join("\n\n")
     );
-    let _ = self
+    let summary_reply = self
       .run_group_member_turn_with_failover(
         &app,
         &group_id,
@@ -12031,6 +12181,25 @@ impl SessionManager {
         captain_job.4.as_ref(),
       )
       .await;
+    if summary_reply.is_none() {
+      // 降级：队长汇总失败不让全队白干，本地拼装成员汇报作为汇总落定。
+      let fallback = format!(
+        "队长汇总失败，以下为成员汇报原文（验收清单：\n{}）：\n\n{}",
+        acceptance_lines.join("\n"),
+        reports.join("\n\n")
+      );
+      let _ = self
+        .update_group_message_state(
+          &app,
+          &group_id,
+          &summary_msg_id,
+          GroupReplyStatus::Done,
+          Some(fallback),
+          Some(Some("队长汇总失败，已降级为成员汇报原文".to_string())),
+          true,
+        )
+        .await;
+    }
   }
 
   #[allow(clippy::too_many_arguments)]
@@ -12507,6 +12676,7 @@ impl SessionManager {
     group_id: &str,
     msg_id: &str,
     member_key: &AccountKey,
+    light: bool,
   ) -> Option<GroupMemberSlot> {
     let queue_deadline = tokio::time::Instant::now()
       + std::time::Duration::from_secs(GROUP_QUEUE_ACQUIRE_TIMEOUT_SECS);
@@ -12541,10 +12711,12 @@ impl SessionManager {
           return None;
         }
       };
-    let permit = match tokio::time::timeout_at(
-      queue_deadline,
-      Arc::clone(&self.group_worker_semaphore).acquire_owned(),
-    )
+    let semaphore = if light {
+      Arc::clone(&self.group_light_semaphore)
+    } else {
+      Arc::clone(&self.group_worker_semaphore)
+    };
+    let permit = match tokio::time::timeout_at(queue_deadline, semaphore.acquire_owned())
     .await
     {
       Ok(Ok(permit)) => permit,
@@ -12830,7 +13002,7 @@ impl SessionManager {
         return true;
       }
       // 流式更新节流：全量快照+全量重渲染每秒多次会压垮主线程。
-      // 内容照常更新，只合并 1.5 秒内的重复快照发送。
+      // 内容照常更新，只合并节流窗口内的重复快照发送（首帧 last=0 立即发）。
       if status == GroupReplyStatus::Streaming && !persist {
         use std::sync::OnceLock;
         static LAST_STREAM_EMIT: OnceLock<std::sync::Mutex<std::collections::HashMap<String, u64>>> =
@@ -12839,7 +13011,7 @@ impl SessionManager {
         if let Ok(mut guard) = map.lock() {
           let now = now_ms();
           let last = guard.get(msg_id).copied().unwrap_or(0);
-          if now.saturating_sub(last) < 1500 {
+          if now.saturating_sub(last) < GROUP_STREAM_EMIT_THROTTLE_MS {
             return true;
           }
           guard.insert(msg_id.to_string(), now);
@@ -12928,7 +13100,7 @@ impl SessionManager {
           }
         }
       }
-      tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+      tokio::time::sleep(std::time::Duration::from_millis(120)).await;
     }
 
     Err("成员页面加载超时，请切换至该账号页确认状态".to_string())
@@ -13701,9 +13873,9 @@ impl SessionManager {
       }
 
       ResolvedMemberTransport::XiaodouNative { .. } => {
-        // 小豆原生也纳入成员锁+信号量：同成员不并发，排队超时落 Error
+        // 小豆原生也纳入成员锁+轻量信号量：同成员不并发，排队超时落 Error
         let Some(slot) = self
-          .acquire_group_member_slot(app, group_id, msg_id, member_key)
+          .acquire_group_member_slot(app, group_id, msg_id, member_key, true)
           .await
         else {
           return None;
@@ -13746,9 +13918,9 @@ impl SessionManager {
       }
       ResolvedMemberTransport::OpenAiApi { agent }
       | ResolvedMemberTransport::LocalCli { agent } => {
-        // API/CLI 成员也纳入成员锁+信号量：同成员不并发，排队超时落 Error
+        // API/CLI 成员也纳入成员锁+轻量信号量：同成员不并发，排队超时落 Error
         let Some(slot) = self
-          .acquire_group_member_slot(app, group_id, msg_id, member_key)
+          .acquire_group_member_slot(app, group_id, msg_id, member_key, true)
           .await
         else {
           return None;
@@ -13793,7 +13965,7 @@ impl SessionManager {
     {
       let _ = (fallback_stage_instruction, attachment);
       let Some(slot) = self
-        .acquire_group_member_slot(app, group_id, msg_id, member_key)
+        .acquire_group_member_slot(app, group_id, msg_id, member_key, false)
         .await
       else {
         return None;
@@ -13830,7 +14002,7 @@ impl SessionManager {
     #[cfg(desktop)]
     {
       let Some(slot) = self
-        .acquire_group_member_slot(app, group_id, msg_id, member_key)
+        .acquire_group_member_slot(app, group_id, msg_id, member_key, false)
         .await
       else {
         return None;
@@ -14009,7 +14181,13 @@ impl SessionManager {
           }
         }
       }
-      tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+      // 发送重试自适应退避：页面刚就绪时短等即可，固定 700ms 白等。
+      tokio::time::sleep(std::time::Duration::from_millis(if attempt < 3 {
+        300
+      } else {
+        500
+      }))
+      .await;
     }
     let Some(send_res) = send_res else {
       self
@@ -14085,12 +14263,25 @@ impl SessionManager {
     let poll_js = build_group_poll_js(&adapter, msg_id);
     let mut last_text = String::new();
     let mut last_transient = false;
-    // 轮询放慢到 2 秒（900ms 重型 DOM 脚本双成员并行会把主线程/内存压满
-    // 导致卡死，真机已复现）；总时长按 deadline 算，eval 耗时计入，
-    // 不再是"120 次"——eval 变慢时旧写法总时长会失控到半小时以上。
+    let mut poll_tick = 0usize;
+    let mut unchanged_ticks = 0usize;
+    // 自适应轮询：原固定 2 秒（含首轮先睡 2 秒）让首字与完成判定平均晚约
+    // 1~2 秒。现首轮 350ms 抢首字，文本在变 700ms，久无变化退到 1200ms；
+    // 上限仍远低于旧 900ms 全程高频（双成员重型 DOM 脚本曾压满主线程），
+    // 且流式快照已节流。总时长按 deadline 算，eval 耗时计入。
     while std::time::Instant::now() < turn_deadline {
+      let poll_wait_ms = if poll_tick == 0 {
+        350
+      } else if unchanged_ticks >= 4 {
+        1200
+      } else if last_text.is_empty() {
+        600
+      } else {
+        700
+      };
+      poll_tick += 1;
       let remaining = turn_deadline.saturating_duration_since(std::time::Instant::now());
-      tokio::time::sleep(remaining.min(std::time::Duration::from_millis(2000))).await;
+      tokio::time::sleep(remaining.min(std::time::Duration::from_millis(poll_wait_ms))).await;
       let remaining_ms = turn_deadline
         .saturating_duration_since(std::time::Instant::now())
         .as_millis() as u64;
@@ -14229,6 +14420,7 @@ impl SessionManager {
         }
         _ => {
           if !is_transient && !text.is_empty() && text != last_text {
+            unchanged_ticks = 0;
             last_text = text.clone();
             last_transient = false;
             if !self
@@ -14253,6 +14445,8 @@ impl SessionManager {
                 .await;
               return None;
             }
+          } else {
+            unchanged_ticks = unchanged_ticks.saturating_add(1);
           }
         }
       }
@@ -14292,8 +14486,138 @@ impl SessionManager {
     None
   }
 
-  #[allow(clippy::too_many_arguments)]
 
+  /// 流式 partial 转发：250ms 节流合并 + 尾帧补发。
+  /// 原小豆 800ms 节流且通道关闭时 pending 直接丢弃（末段不上屏）；
+  /// 外部成员则无节流全量快照。统一后首帧立即发、增量最迟 250ms 上屏，
+  /// 再经 update_group_message_state 的 350ms 快照节流与前端合并渲染。
+  fn spawn_group_stream_forwarder(
+    self: &Arc<Self>,
+    app: AppHandle,
+    group_id: String,
+    msg_id: String,
+    mut prog_rx: tokio::sync::mpsc::UnboundedReceiver<String>,
+  ) -> tauri::async_runtime::JoinHandle<()> {
+    let mgr = Arc::clone(self);
+    tauri::async_runtime::spawn(async move {
+      const FWD_THROTTLE_MS: u64 = 250;
+      let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
+      let mut pending: Option<String> = None;
+      loop {
+        let flush_in = pending.as_ref().map(|_| {
+          std::time::Duration::from_millis(FWD_THROTTLE_MS)
+            .saturating_sub(last_emit.elapsed())
+        });
+        tokio::select! {
+          maybe = prog_rx.recv() => {
+            match maybe {
+              Some(partial) => {
+                pending = Some(partial);
+                if last_emit.elapsed() >= std::time::Duration::from_millis(FWD_THROTTLE_MS) {
+                  if let Some(text) = pending.take() {
+                    last_emit = std::time::Instant::now();
+                    let _ = mgr
+                      .update_group_message_state(
+                        &app, &group_id, &msg_id,
+                        GroupReplyStatus::Streaming, Some(text), None, false,
+                      )
+                      .await;
+                  }
+                }
+              }
+              None => {
+                // 通道关闭补发尾帧，不丢最后一段流式文本。
+                if let Some(text) = pending.take() {
+                  let _ = mgr
+                    .update_group_message_state(
+                      &app, &group_id, &msg_id,
+                      GroupReplyStatus::Streaming, Some(text), None, false,
+                    )
+                    .await;
+                }
+                break;
+              }
+            }
+          }
+          _ = tokio::time::sleep(flush_in.unwrap_or(std::time::Duration::from_secs(3600))),
+            if pending.is_some() => {
+            if let Some(text) = pending.take() {
+              last_emit = std::time::Instant::now();
+              let _ = mgr
+                .update_group_message_state(
+                  &app, &group_id, &msg_id,
+                  GroupReplyStatus::Streaming, Some(text), None, false,
+                )
+                .await;
+            }
+          }
+        }
+      }
+    })
+  }
+
+  /// 安卓后台页预热：提前把网页成员页面加载到输入框就绪，真正发送时
+  /// ensurePageReady 直接命中已就绪页，省掉冷加载等待。最多预热 2 个
+  /// （与后台池 MAX_POOL 一致，不增内存峰值）；小豆/API 成员跳过。
+  /// 预热 eval 与发送 eval 在池内按账号串行，发送会等预热落定后复用同页，
+  /// 不会重复 loadUrl 打断导航（blank 修复逻辑不变）。
+  fn spawn_android_group_prewarm(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    keys: Vec<AccountKey>,
+  ) {
+    #[cfg(target_os = "android")]
+    {
+      let mut warmed = 0usize;
+      for key in keys {
+        if warmed >= 2 {
+          break;
+        }
+        if key.provider_id.is_external() || key.provider_id.is_xiaodou() {
+          continue;
+        }
+        let Some(spec) = resolve_provider(&key.provider_id) else {
+          continue;
+        };
+        if !spec.info.enabled || spec.info.entry_url.trim().is_empty() {
+          continue;
+        }
+        warmed += 1;
+        let app_handle = app.clone();
+        let provider_id = key.provider_id.as_str().to_string();
+        let uuid = key.uuid.clone();
+        let entry_url = spec.info.entry_url.clone();
+        let allowed_hosts = spec.allowed_hosts.clone();
+        let auto_approve = self.auto_approve.load(Ordering::SeqCst);
+        tauri::async_runtime::spawn(async move {
+          let script = format!(
+            "{BACKGROUND_RAF_INIT_JS};\n{net};\nJSON.stringify({{ ok: true, prewarm: true }})",
+            net = crate::site_adapters::NET_HOOK_INIT_JS
+          );
+          let _ = tokio::time::timeout(
+            std::time::Duration::from_millis(35_000),
+            crate::platform::mobile::group_webview_eval(
+              &app_handle,
+              &provider_id,
+              &uuid,
+              &entry_url,
+              allowed_hosts,
+              &script,
+              30_000,
+              auto_approve,
+            ),
+          )
+          .await;
+        });
+      }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+      let _ = (self, app, keys);
+    }
+  }
+
+  #[allow(clippy::too_many_arguments)]
   /// 读取小豆账号的登录 Cookie 头（独立账号隔离，只读该 uuid 的 profile）。
   async fn read_xiaodou_cookie_header(
     &self,
@@ -14477,19 +14801,34 @@ impl SessionManager {
         .flatten()
     };
     // 同步小豆真实额度/登录态到账号卡片（占位文案不覆盖真实额度）。
-    // 失败不阻断群聊，成员绝不因此被清除。
-    if let crate::protocol_client::ProtocolOutcome::Ok(status) =
-      crate::protocol_xiaodou::fetch_account_status(proxy_url.as_ref(), &cookie_header).await
+    // v0.3.2 改后台并行：原串行等额度接口返回才发送，白等一轮网络往返；
+    // 失败不阻断群聊，成员绝不因此被清除；只采信 Ok 结果回写额度，
+    // 不因后台同步的 NeedsAuth 误改登录态（与原串行语义一致）。
     {
-      self
-        .apply_account_quota_sync(
-          app,
-          member_key,
-          status.quota_text,
-          status.quota_percent,
-          status.quota_detail,
-        )
-        .await;
+      let mgr_quota = Arc::clone(self);
+      let app_quota = app.clone();
+      let key_quota = member_key.clone();
+      let proxy_quota = proxy_url.clone();
+      let cookie_quota = cookie_header.clone();
+      tauri::async_runtime::spawn(async move {
+        if let crate::protocol_client::ProtocolOutcome::Ok(status) =
+          crate::protocol_xiaodou::fetch_account_status(
+            proxy_quota.as_ref(),
+            &cookie_quota,
+          )
+          .await
+        {
+          mgr_quota
+            .apply_account_quota_sync(
+              &app_quota,
+              &key_quota,
+              status.quota_text,
+              status.quota_percent,
+              status.quota_detail,
+            )
+            .await;
+        }
+      });
     }
     if !self
       .update_group_message_state(
@@ -14508,36 +14847,13 @@ impl SessionManager {
         .await;
       return XiaodouTurnOutcome::Failed;
     }
-    let (prog_tx, mut prog_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-    let mgr_prog = Arc::clone(self);
-    let app_prog = app.clone();
-    let gid_prog = group_id.to_string();
-    let mid_prog = msg_id.to_string();
-    let fwd_handle = tauri::async_runtime::spawn(async move {
-      // 流式 partial 节流：每条都发全量快照重渲染是群聊卡死主因之一。
-      let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
-      let mut pending: Option<String> = None;
-      while let Some(partial) = prog_rx.recv().await {
-        pending = Some(partial);
-        if last_emit.elapsed() < std::time::Duration::from_millis(800) {
-          continue;
-        }
-        if let Some(text) = pending.take() {
-          last_emit = std::time::Instant::now();
-          let _ = mgr_prog
-            .update_group_message_state(
-              &app_prog,
-              &gid_prog,
-              &mid_prog,
-              GroupReplyStatus::Streaming,
-              Some(text),
-              None,
-              false,
-            )
-            .await;
-        }
-      }
-    });
+    let (prog_tx, prog_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let fwd_handle = self.spawn_group_stream_forwarder(
+      app.clone(),
+      group_id.to_string(),
+      msg_id.to_string(),
+      prog_rx,
+    );
     let outcome = match tokio::time::timeout(
       std::time::Duration::from_secs(GROUP_POLL_DEADLINE_SECS),
       crate::protocol_xiaodou::send_and_stream_reply(
@@ -14695,26 +15011,13 @@ impl SessionManager {
       return None;
     }
 
-    let (prog_tx, mut prog_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-    let mgr_prog = Arc::clone(self);
-    let app_prog = app.clone();
-    let gid_prog = group_id.to_string();
-    let mid_prog = msg_id.to_string();
-    let fwd_handle = tauri::async_runtime::spawn(async move {
-      while let Some(partial) = prog_rx.recv().await {
-        let _ = mgr_prog
-          .update_group_message_state(
-            &app_prog,
-            &gid_prog,
-            &mid_prog,
-            GroupReplyStatus::Streaming,
-            Some(partial),
-            None,
-            false,
-          )
-          .await;
-      }
-    });
+    let (prog_tx, prog_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let fwd_handle = self.spawn_group_stream_forwarder(
+      app.clone(),
+      group_id.to_string(),
+      msg_id.to_string(),
+      prog_rx,
+    );
 
     let result = match tokio::time::timeout(
       std::time::Duration::from_secs(GROUP_POLL_DEADLINE_SECS),
@@ -14802,7 +15105,17 @@ impl SessionManager {
       }
     })()"#;
     let first = Self::eval_json_callback(wv, wake_js).await;
-    tokio::time::sleep(std::time::Duration::from_millis(380)).await;
+    // 未在重连时不必固定等 380ms，短等让页面处理 focus 事件即可。
+    let connecting_first = first
+      .as_ref()
+      .and_then(|v| v.get("connecting").and_then(|b| b.as_bool()))
+      .unwrap_or(false);
+    tokio::time::sleep(std::time::Duration::from_millis(if connecting_first {
+      380
+    } else {
+      120
+    }))
+    .await;
     if first
       .and_then(|v| v.get("connecting").and_then(|b| b.as_bool()))
       .unwrap_or(false)
@@ -14848,8 +15161,8 @@ impl SessionManager {
       return false;
     }
     let check_js = build_group_check_attached_js(adapter, &attachment.filename);
-    for _ in 0..6 {
-      tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    for _ in 0..8 {
+      tokio::time::sleep(std::time::Duration::from_millis(250)).await;
       if Self::eval_json_callback(wv, &check_js)
         .await
         .and_then(|v| v.get("ready").and_then(|b| b.as_bool()))
@@ -15121,7 +15434,7 @@ impl SessionManager {
                 .await;
               return None;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(350)).await;
             continue;
           }
         };
@@ -15131,7 +15444,7 @@ impl SessionManager {
           send_res_opt = Some(send_res);
           break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
       }
       let Some(send_res) = send_res_opt else {
         self
@@ -15213,7 +15526,7 @@ impl SessionManager {
       // 轮询总时长按 deadline 算（eval 耗时计入），不再是固定 420 次
       while std::time::Instant::now() < turn_deadline {
         let remaining = turn_deadline.saturating_duration_since(std::time::Instant::now());
-        tokio::time::sleep(remaining.min(std::time::Duration::from_millis(450))).await;
+        tokio::time::sleep(remaining.min(std::time::Duration::from_millis(350))).await;
         let res = match Self::eval_json_callback(&wv, &poll_js).await {
           Some(v) => {
             poll_eval_misses = 0;
@@ -15626,21 +15939,20 @@ impl SessionManager {
             .unwrap_or_else(|| actual_key.uuid.chars().take(6).collect())
         };
         completed.push((alias, reply_text));
-      } else {
-        for (_, _, rem_msg_id, _, _) in &jobs[pos + 1..] {
-          self
-            .update_group_message_state(
-              &app,
-              &group_id,
-              rem_msg_id,
-              GroupReplyStatus::Error,
-              None,
-              Some(Some("前序评审阶段未完成，已中止后续流程".to_string())),
-              true,
-            )
-            .await;
-        }
+      } else if completed.is_empty() && pos + 1 >= jobs.len() {
+        // 只有一阶段且失败：无可降级内容，结束。
         break;
+      } else {
+        // 降级：单阶段失败不拖全队。已有前稿则后续阶段基于前稿继续；
+        // 首稿失败则下一阶段直接针对原问题产出（completed 为空时
+        // stage_inst 仍引用空前稿，故把失败占位写入 completed 提示）。
+        if completed.is_empty() {
+          completed.push((
+            "前序阶段".to_string(),
+            "（前序阶段执行失败，无初稿；请直接针对当前问题给出完整方案）".to_string(),
+          ));
+        }
+        continue;
       }
     }
   }
@@ -17140,5 +17452,30 @@ mod tests {
     assert!(callback_origin_matches(&spec, &entry));
     let other = Url::parse("https://example.com/codex").unwrap();
     assert!(!callback_origin_matches(&spec, &other));
+  }
+
+  #[test]
+  fn member_report_acceptance_verdicts() {
+    // Fail：无回复/空/失败占位 -> 有限重试后降级
+    assert_eq!(validate_member_report(None).0, MemberReportVerdict::Fail);
+    assert_eq!(validate_member_report(Some("  ")).0, MemberReportVerdict::Fail);
+    assert_eq!(
+      validate_member_report(Some("（执行失败或无回复）")).0,
+      MemberReportVerdict::Fail
+    );
+    // Weak：过短或短且无证据 -> 不重问，汇总标注待核实
+    assert_eq!(validate_member_report(Some("好了")).0, MemberReportVerdict::Weak);
+    assert_eq!(
+      validate_member_report(Some("已经处理完了，没有问题。")).0,
+      MemberReportVerdict::Weak
+    );
+    // Pass：结论+证据完整
+    assert_eq!(
+      validate_member_report(Some(
+        "【结论】方案可行。【证据】实测数据与来源链接齐全。【风险与未完成】无。"
+      ))
+      .0,
+      MemberReportVerdict::Pass
+    );
   }
 }

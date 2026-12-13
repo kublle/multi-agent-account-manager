@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit
  * 每个账号一个隐藏 WebView（MULTI_PROFILE 隔离登录态），挂在当前 Activity
  * decorView 的透明容器里（真实屏幕尺寸，够 SPA 渲染输入框），避免 JS
  * 定时器被节流。页面落定后才 onPause（加载中绝不暂停，否则导航会停在
- * about:blank），空闲 30 秒销毁。
+ * about:blank），空闲 3 分钟销毁（期间复用免冷加载）。
  */
 /** 全屏透明容器：触摸必须穿透，否则后台页盖住主界面、点击全被吃掉，像卡死。 */
 private class TouchThroughLayout(context: android.content.Context) : FrameLayout(context) {
@@ -39,7 +39,10 @@ private class TouchThroughLayout(context: android.content.Context) : FrameLayout
 
 object GroupWebViewPool : android.content.ComponentCallbacks2 {
     private const val MAX_POOL = 2
-    private const val IDLE_TIMEOUT_MS = 30_000L
+    // 空闲保留 3 分钟（原 30 秒）：追问/队长汇总等间隔常超 30 秒，
+    // 原设定每轮都要冷加载页面，是群聊慢的主因之一。池上限仍 2 页，
+    // 内存吃紧时 onTrimMemory 仍会释放空闲页，登录态落盘逻辑不变。
+    private const val IDLE_TIMEOUT_MS = 180_000L
     // 后台页尺寸上限（px）：用真实屏幕尺寸。曾用 800x1200dp，换算后远超
     // 屏幕（2200x3300px 级），合成/渲染压力大且页面可能空白。
     private const val BG_MAX_WIDTH_PX = 1080
@@ -116,7 +119,7 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
 
     private val idleHandler = Handler(Looper.getMainLooper())
 
-    /** 空闲 30 秒销毁后台页（profile 登录态已落盘，重开只是重新加载），防内存常驻。
+    /** 空闲 3 分钟销毁后台页（profile 登录态已落盘，重开只是重新加载），防内存常驻。
      *  单例调度：重复调用先取消旧任务，不堆积多个定时器。 */
     private fun scheduleIdleDestroy(k: String, entry: Entry) {
         entry.idleRunnable?.let { idleHandler.removeCallbacks(it) }
@@ -125,7 +128,7 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                 if (entry.destroyed.get() || entry.pendingRelease) return
                 val idleMs = SystemClock.elapsedRealtime() - entry.lastUsedMs
                 if (entry.busy || idleMs < IDLE_TIMEOUT_MS) {
-                    // 还在忙/刚用过：顺延到真正空闲满 30 秒再判。
+                    // 还在忙/刚用过：顺延到真正空闲满 3 分钟再判。
                     idleHandler.postDelayed(this, (IDLE_TIMEOUT_MS - idleMs).coerceIn(1_000L, IDLE_TIMEOUT_MS))
                     return
                 }
@@ -245,11 +248,15 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                 val scriptBudgetMs = (timeoutMs - (SystemClock.elapsedRealtime() - evalStartedAt)).coerceIn(3_000L, timeoutMs)
                 val result = evalOnMain(entry, wrapped, scriptBudgetMs)
                 entry.lastUsedMs = SystemClock.elapsedRealtime()
-                mainHandler.post { flushCookies(entry.view) }
+                // poll 高频执行：不刷 cookie、不查 currentUrl（主线程 latch），
+                // 发送/落定/销毁时仍 flush，登录持久化不受影响。
+                if (!isPoll) {
+                    mainHandler.post { flushCookies(entry.view) }
+                }
                 if (result == null) {
-                    callback(null, currentUrl(entry), "页面脚本执行超时")
+                    callback(null, if (isPoll) null else currentUrl(entry), "页面脚本执行超时")
                 } else {
-                    callback(result, currentUrl(entry), null)
+                    callback(result, if (isPoll) null else currentUrl(entry), null)
                 }
             } catch (t: Throwable) {
                 callback(null, null, "后台 WebView 执行失败: ${t.message ?: "unknown"}")
@@ -260,8 +267,11 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                 // 但加载中绝不 onPause：暂停会冻住导航，页面停在 about:blank，
                 // 下一轮重试又重新 loadUrl 反复打断，永远找不到输入框。
                 // 不再 onPause 后台页：真机 blank 复现与暂停竞态有关，
-                // 空闲 30 秒销毁已足够省内存，稳定优先。
-                mainHandler.post { flushCookies(entry.view) }
+                // 空闲 3 分钟销毁已足够省内存，稳定优先。
+                // poll 不重复 flush（发送轮已 flush，销毁前也会 flush）。
+                if (!script.contains("/*__maamGroupPoll__*/")) {
+                    mainHandler.post { flushCookies(entry.view) }
+                }
                 if (entry.pendingRelease) {
                     pool.remove(k, entry)
                     mainHandler.post { destroyEntry(entry) }
@@ -511,14 +521,14 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                 if (finishedAt == 0L) finishedAt = now
                 // 等 SPA 真正渲染出输入框/登录框再注入，不能只等 onPageFinished；
                 // 探针带协议检查，blank 页绝不放行。
-                if (now - lastProbeAt >= 700L) {
+                if (now - lastProbeAt >= 350L) {
                     lastProbeAt = now
                     val remainingMs = deadline - now
                     if (remainingMs <= 0) break
                     val probe = evalOnMain(
                         entry,
                         "(function(){try{if(location.protocol!=='http:'&&location.protocol!=='https:')return 'blank';" +
-                            "var els=document.querySelectorAll('textarea,[contenteditable=\"true\"],[role=\"textbox\"],input[type=\"password\"],input[type=\"email\"]');" +
+                            "var els=document.querySelectorAll('textarea,[contenteditable=\"true\"],[role=\"textbox\"],input[type=\"password\"],input[type=\"email\"],input[type=\"tel\"],input[autocomplete=\"one-time-code\"]');" +
                             "for(var i=0;i<els.length;i++){var r=els[i].getBoundingClientRect();" +
                             "if(r.width>40&&r.height>12)return 'ui';}" +
                             "return document.readyState==='complete'?'complete':'loading';}catch(e){return 'err';}})()",
@@ -526,9 +536,10 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                     )
                     if (probe == "ui") return null
                 }
-                // 已在可用页面但无输入框（落地页/登录墙等）等满 6 秒放行，
-                // 交给发送脚本判定登录态；blank 页不走这条。
-                if (!entry.loading && now - finishedAt > 6_000L) return null
+                // 已在可用页面但无输入框（落地页/登录墙等）等满 3.5 秒放行，
+                // 交给发送脚本判定登录态（判 no_composer 时 Rust 侧还会重试
+                // 并再次 ensure）；blank 页不走这条，blank 修复不受影响。
+                if (!entry.loading && now - finishedAt > 3_500L) return null
             } else {
                 finishedAt = 0L
                 // 不在可用页面：发起导航。正在加载时不重复 loadUrl，
@@ -555,7 +566,7 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                     }
                 }
             }
-            Thread.sleep(minOf(300L, (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)))
+            Thread.sleep(minOf(150L, (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)))
         }
         return "账号页面加载超时，请先打开该账号确认已登录"
     }

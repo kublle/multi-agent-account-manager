@@ -1750,7 +1750,7 @@ class AccountWebActivity : AppCompatActivity() {
                     stopIdentityProbeLoop()
                     return
                 }
-                // 低频周期 flush（探针约 4.5s 一轮，每 7 轮约 30s 落盘一次），
+                // 周期 flush（每 7 轮：未登录约 10s、已登录约 30s 落盘一次），
                 // 长时间停留在已登录页时 cookie 也不只躺在内存里。
                 probeTicks += 1
                 if (probeTicks % 7 == 0) {
@@ -1812,7 +1812,10 @@ class AccountWebActivity : AppCompatActivity() {
                         }
                     }
                 }
-                uiHandler.postDelayed(this, 4500L)
+                // 未确认登录前探针加速（1.5s）：手机号验证码登录多为 SPA
+                // 内跳转、无 onPageFinished，靠探针尽快确认登录并 flush
+                // cookie 落盘；已登录后恢复 4.5s 低频，不增常态开销。
+                uiHandler.postDelayed(this, if (wasAuth) 4500L else 1500L)
             }
         }
         identityProbeRunnable = task

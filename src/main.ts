@@ -57,6 +57,7 @@ const TIMEZONE_PRESETS: Array<{ label: string; value: string }> = [
 const PLATFORM_PRESETS: Array<{ id: string; label: string; entryUrl: string }> = [
   { id: "muse", label: "Muse", entryUrl: "https://muse.ai/" },
   { id: "hark", label: "Hark", entryUrl: "https://app.hark.com/" },
+  { id: "todayai", label: "Today AI", entryUrl: "https://todayai.cn/login" },
   { id: "chatgpt", label: "ChatGPT", entryUrl: "https://chatgpt.com/" },
   { id: "grok", label: "Grok", entryUrl: "https://grok.com/" },
   { id: "workbuddy", label: "WorkBuddy", entryUrl: "https://www.workbuddy.cn/app" },
@@ -6323,9 +6324,10 @@ async function bootstrap(): Promise<void> {
     if (snapshot.activeAccount || !snapshot.switchingAccount) {
       optimisticSwitching = null;
     }
-    // 群聊流式更新高频全量重渲染会卡死：合并到 250ms 一帧
+    // 群聊流式更新高频全量重渲染会卡死：合并到 150ms 一帧（原 250ms，
+    // 配合后端 350ms 快照节流，首字上屏更快且帧率仍可控）
     const now = Date.now();
-    if (now - lastSnapshotRenderAt >= 250) {
+    if (now - lastSnapshotRenderAt >= 150) {
       lastSnapshotRenderAt = now;
       saveScrollPosition();
       render();
@@ -6337,7 +6339,7 @@ async function bootstrap(): Promise<void> {
         saveScrollPosition();
         render();
         restoreScrollPosition();
-      }, 260);
+      }, 160);
     }
   });
 

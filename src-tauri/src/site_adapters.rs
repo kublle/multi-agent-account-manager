@@ -280,6 +280,50 @@ pub fn builtin_site_adapters() -> Vec<SiteAdapterConfig> {
       async_agent: false,
     },
     SiteAdapterConfig {
+      // Today AI：未知 DOM 结构，用通用输入框探测（textarea/contenteditable/
+      // textbox 全覆盖）+ 通用发送/停止/助手消息选择器，群聊开箱可用；
+      // 真机若选择器不中，可在适配器覆盖 JSON 里微调，无需改代码。
+      id: "todayai".to_string(),
+      name: "Today AI".to_string(),
+      host_patterns: svec(&["todayai.cn", "*.todayai.cn"]),
+      composer_selectors: svec(&[
+        "textarea[placeholder*=\"输入\"]",
+        "textarea[placeholder*=\"消息\"]",
+        "textarea",
+        "[contenteditable=\"true\"]",
+        "[role=\"textbox\"]",
+      ]),
+      send_button_selectors: svec(&[
+        "button[aria-label*=\"发送\"]",
+        "button[data-testid*=\"send\" i]",
+        "button[aria-label*=\"Send\" i]",
+        "button[type=\"submit\"]",
+      ]),
+      stop_button_selectors: svec(&[
+        "button[aria-label*=\"停止\"]",
+        "button[data-testid*=\"stop\" i]",
+        "[aria-busy=\"true\"]",
+      ]),
+      message_list_selectors: Vec::new(),
+      assistant_message_selectors: svec(&[
+        "[data-message-author-role=\"assistant\"]",
+        "[data-role=\"assistant\"]",
+        "[data-testid*=\"assistant\" i]",
+        "[class*=\"assistant\" i]",
+      ]),
+      new_chat_selectors: svec(&[
+        "button[aria-label*=\"新对话\"]",
+        "button[aria-label*=\"新建\"]",
+        "a[href=\"/\"]",
+      ]),
+      new_chat_url: Some("https://todayai.cn/".to_string()),
+      thread_url_patterns: svec(&["/chat/", "/c/", "/conversation/"]),
+      transient_status_words: svec(&["思考中", "正在思考", "生成中", "正在生成"]),
+      chat_api_patterns: svec(&["/api/", "/chat", "/conversation", "/completion", "/stream"]),
+      prefer_enter_submit: true,
+      async_agent: false,
+    },
+    SiteAdapterConfig {
       id: "generic".to_string(),
       name: "通用适配兜底".to_string(),
       host_patterns: svec(&["*"]),
