@@ -366,6 +366,11 @@ let groupMemberPickerScrollTop = 0;
 let modalCardScrollTop = 0;
 
 (window as unknown as { __maamHandleAndroidBack?: () => boolean }).__maamHandleAndroidBack = () => {
+  if (mobileProviderMenuOpen) {
+    mobileProviderMenuOpen = false;
+    render();
+    return true;
+  }
   if (modal.kind !== "none") {
     void setModal({ kind: "none" });
     return true;
@@ -3679,7 +3684,7 @@ function render(): void {
       <div class="mobile-shell">
         <div class="mobile-tabs">
           <div class="mobile-provider-picker">
-            <button id="mobile-provider-btn" class="mobile-provider-select" type="button" aria-label="选择 Agent 平台">${escapeHtml(topProviderOptions(snapshot).find((o) => o.id === provider.id)?.label ?? provider.name)}<span class="mobile-provider-caret">▾</span></button>
+            <button id="mobile-provider-btn" class="mobile-provider-select" type="button" aria-label="选择 Agent 平台" aria-haspopup="listbox" aria-expanded="${mobileProviderMenuOpen}">${escapeHtml(topProviderOptions(snapshot).find((o) => o.id === provider.id)?.label ?? provider.name)}<span class="mobile-provider-caret">▾</span></button>
             <select id="mobile-provider-select" hidden aria-hidden="true" tabindex="-1">
               ${topProviderOptions(snapshot)
                 .map(
@@ -3687,7 +3692,7 @@ function render(): void {
                 )
                 .join("")}
             </select>
-            ${mobileProviderMenuOpen ? `<div class="mobile-provider-menu">${topProviderOptions(snapshot).map((opt) => `<button class="mobile-provider-item ${opt.id === provider.id ? "active" : ""}" data-mobile-provider="${escapeHtml(opt.id)}" type="button">${escapeHtml(opt.label)}</button>`).join("")}</div>` : ""}
+            ${mobileProviderMenuOpen ? `<div class="mobile-provider-backdrop" data-close-provider-menu="1"></div><div class="mobile-provider-menu" role="listbox">${topProviderOptions(snapshot).map((opt) => `<button class="mobile-provider-item ${opt.id === provider.id ? "active" : ""}" data-mobile-provider="${escapeHtml(opt.id)}" type="button">${escapeHtml(opt.label)}</button>`).join("")}</div>` : ""}
           </div>
           <button id="mobile-online-agents-btn" class="mobile-top-btn mobile-online-btn" type="button" aria-label="查看在线 Agent 列表"><span class="online-agent-dot" aria-hidden="true"></span>在线 ${onlineAgentEntries(snapshot).length}</button>
           <button id="mobile-api-btn" class="mobile-top-btn" type="button">API</button>
@@ -3836,6 +3841,10 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelector("#mobile-provider-btn")?.addEventListener("click", (ev) => {
     ev.stopPropagation();
     mobileProviderMenuOpen = !mobileProviderMenuOpen;
+    render(); restoreScrollPosition();
+  });
+  document.querySelector("[data-close-provider-menu]")?.addEventListener("click", () => {
+    mobileProviderMenuOpen = false;
     render(); restoreScrollPosition();
   });
   document.querySelectorAll<HTMLElement>("[data-mobile-provider]").forEach((btn) => {

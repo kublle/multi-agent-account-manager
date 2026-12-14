@@ -251,8 +251,10 @@ body,
   border-bottom: 1px solid var(--border);
   padding: 7px 8px;
   gap: 6px;
-  overflow-x: auto;
-  scrollbar-width: none;
+  /* 不能用 overflow-x:auto：会连带裁掉顶部下拉菜单（点开看不见） */
+  overflow: visible;
+  z-index: 70;
+  flex: 0 0 auto;
 }
 
 .mobile-tabs::-webkit-scrollbar {
@@ -4505,3 +4507,13 @@ body,
 .mobile-provider-menu{position:absolute;top:calc(100% + 6px);left:0;width:168px;max-height:320px;overflow-y:auto;background:var(--list-bg);border:1px solid var(--border-strong);border-radius:12px;padding:4px;box-shadow:0 12px 32px rgba(15,23,42,.18);z-index:60;display:flex;flex-direction:column;gap:2px}
 .mobile-provider-item{text-align:left;background:none;border:none;border-radius:8px;padding:9px 10px;font-size:13px;color:var(--text-main);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
 .mobile-provider-item.active{background:var(--primary-soft);color:var(--primary);font-weight:600}
+
+/* v0.3.7 顶部下拉修复 + 整体触控优化：菜单固定定位避开父级裁剪，保留168px收窄 */
+.mobile-provider-picker{position:relative;z-index:81}
+.mobile-provider-select{min-height:40px;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.mobile-provider-backdrop{position:fixed;inset:0;z-index:79;background:transparent}
+.mobile-provider-menu{position:fixed;top:calc(max(env(safe-area-inset-top,0px),32px) + 56px);left:8px;width:168px;max-height:min(62vh,340px);overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;z-index:80}
+.mobile-provider-item{min-height:42px;display:flex;align-items:center;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.mobile-provider-item:active{background:var(--primary-soft)}
+.mobile-top-btn{min-height:40px;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.mobile-shell button{touch-action:manipulation}
