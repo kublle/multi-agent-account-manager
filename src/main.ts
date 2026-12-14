@@ -3624,7 +3624,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
           <div id="group-mention-menu" class="group-mention-menu" hidden></div>
           <div class="group-input-row">
           <div class="group-target-wrap">
-          <button id="group-target-menu-btn" class="group-target-menu-btn ${allSelected || selectedTargets.length > 0 || selectedAutoChannels.length > 0 ? "active" : ""}" type="button" aria-expanded="${groupTargetMenuOpen}" title="点击展开选择点名对象">${escapeHtml(targetMenuLabel)} ${groupTargetMenuOpen ? "▴" : "▾"}</button>
+          <button id="group-target-menu-btn" class="group-target-menu-btn ${allSelected || selectedTargets.length > 0 || selectedAutoChannels.length > 0 ? "active" : ""}" type="button" aria-expanded="${groupTargetMenuOpen}" title="点击展开选择点名对象">${escapeHtml(targetMenuLabel)} <span class="target-arrow">${groupTargetMenuOpen ? "▴" : "▾"}</span></button>
           ${groupTargetMenuOpen ? `<div class="group-target-menu">
           <div class="group-target-chips grouped">
           <button class="group-target-chip ${allSelected ? "active" : ""}" data-group-target="all" type="button" title="明确点选后全体立刻响应；再点一次取消">全体成员</button>
@@ -3687,7 +3687,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
               class="group-chat-input"
               rows="1"
               maxlength="4000"
-              placeholder="喊谁谁回：@所有人全体响应，@名字只有他响应（回车发送）"
+              placeholder="喊谁谁回：@所有人全体响应，@名字只有他响应"
             >${escapeHtml(draftVal)}</textarea>
             <button id="group-send-btn" class="btn primary group-send-btn" type="button" ${groupSending ? "disabled" : ""}>${groupSending ? "发送中…" : "发送"}</button>
           </div>
