@@ -420,6 +420,7 @@ let groupScrolledToBottom = true;
 let forceGroupScrollBottom = false;
 let groupSending = false;
 let groupComposerAlert = "";
+let coordPopupOpen = false; // 协调弹窗：点入口打开，可关闭
 let mobileProviderMenuOpen = false;
 let lastRenderedUpdateStage: string | null = null;
 const copyingCookies = new Set<string>();
@@ -3663,16 +3664,17 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
             </div>
           ` : ""}
         </div>
-        ${coord.isPanelOpen(activeGroup.id) ? `<div class="coord-panel">
+        <div class="coord-collapsed"><button id="coord-open" type="button">协调</button></div>
+        ${coordPopupOpen ? `<div class="coord-popup-backdrop" id="coord-popup-backdrop"><div class="coord-popup" role="dialog" aria-label="协调">
+          <div class="coord-popup-head"><span class="coord-title">协调</span><button id="coord-close" type="button" title="关闭">✕ 关闭</button></div>
           ${(()=>{ const g=coord.getGoal(activeGroup.id); const led=coord.getLedger(activeGroup.id); const mc=coord.memoryCounts(activeGroup.id); const unread=coord.unreadCount(activeGroup.id, activeGroup.messages.length); coord.watchdog(activeGroup.id);
             const goalBtns = !g ? `<button id="coord-goal-new" type="button">新建项目</button>`
               : g.done ? `<button id="coord-goal-new" type="button">新建项目</button><button id="coord-goal-restart" type="button">重新开始</button><button id="coord-goal-clear" type="button">结束清除</button>`
               : `<button id="coord-accept" type="button">验收推进</button><button id="coord-rework" type="button">打回</button><button id="coord-verify" type="button">验证沉淀</button><button id="coord-goal-restart" type="button">重新开始</button><button id="coord-goal-clear" type="button">结束项目</button>`;
-            return `<div class="coord-row"><span class="coord-title">协调</span><span>管理员先答：${workflowMode==="captain"?"队长模式":"并行/点名"}</span><span>未读增量 ${unread}</span><span>记忆 成员${mc.member}/群${mc.group}/团队${mc.team}</span>
+            return `<div class="coord-row"><span>管理员先答：${workflowMode==="captain"?"队长模式":"并行/点名"}</span><span>未读增量 ${unread}</span><span>记忆 成员${mc.member}/群${mc.group}/团队${mc.team}</span>
             ${g?`<span class="coord-goal">项目：${escapeHtml(g.title)} · ${g.done?"已完成 ✅":`阶段${g.current+1}/${g.stages.length} ${escapeHtml(g.stages[g.current]?.title??"")}`}</span>`:""}${goalBtns}
-            <button id="coord-close" type="button" title="收起协调面板">收起 ▾</button>
             </div>${led.length?`<div class="coord-ledger">${led.map(e=>`<span>${escapeHtml(e.from)}→${escapeHtml(e.to)} ${{pending:"等待中",done:"已完成",pass:"已静默",failed:"已超时"}[e.status]}</span>`).join("")}</div>`:""}`; })()}
-        </div>` : `<div class="coord-collapsed"><button id="coord-open" type="button">协调 ▸</button></div>`}
+        </div></div>` : ""}
         ${groupComposerAlert ? `<div class="group-composer-alert" role="alert">${escapeHtml(groupComposerAlert)}</div>` : ""}
         <div id="group-target-hint" class="group-composer-hint">${escapeHtml(targetHint)}</div>
         <div class="group-input-wrap">
@@ -4380,8 +4382,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelector("#coord-verify")?.addEventListener("click",()=>{ if(state.activeGroupId){groupComposerAlert=coord.verifyAndPromote(state.activeGroupId); render();} });
   document.querySelector("#coord-goal-restart")?.addEventListener("click",()=>{ if(state.activeGroupId){coord.restartGoal(state.activeGroupId); groupComposerAlert="项目已重新开始，从阶段1对齐目标"; render();} });
   document.querySelector("#coord-goal-clear")?.addEventListener("click",()=>{ if(state.activeGroupId){coord.clearGoal(state.activeGroupId); groupComposerAlert="项目已结束清除，可新建下一个"; render();} });
-  document.querySelector("#coord-close")?.addEventListener("click",()=>{ if(state.activeGroupId){coord.setPanelOpen(state.activeGroupId,false); render();} });
-  document.querySelector("#coord-open")?.addEventListener("click",()=>{ if(state.activeGroupId){coord.setPanelOpen(state.activeGroupId,true); render();} });
+  document.querySelector("#coord-close")?.addEventListener("click",()=>{ coordPopupOpen=false; render(); });
+  document.querySelector("#coord-popup-backdrop")?.addEventListener("click",(e)=>{ if(e.target===e.currentTarget){ coordPopupOpen=false; render(); } });
+  document.querySelector("#coord-open")?.addEventListener("click",()=>{ coordPopupOpen=true; render(); });
   const submitGroupMessage = async () => {
     const gid = state.activeGroupId;
     if (!gid) { groupComposerAlert = "还没选中群聊，先选一个群再发送"; render(); return; }

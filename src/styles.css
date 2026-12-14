@@ -4704,3 +4704,11 @@ body,
 .coord-collapsed{margin:3px 0;text-align:left}
 .coord-collapsed button{border-radius:999px;padding:1px 9px;font-size:10.5px;line-height:1.5;opacity:.85}
 #coord-close{margin-left:auto;opacity:.85}
+
+/* v0.4.4 协调改弹窗：点入口打开，可关闭 */
+.coord-popup-backdrop{position:fixed;inset:0;background:rgba(2,6,20,.55);z-index:200;display:flex;align-items:flex-end;justify-content:center}
+.coord-popup{width:min(420px,94vw);max-height:70vh;overflow-y:auto;margin-bottom:12vh;padding:12px 14px;border-radius:16px;border:1px solid rgba(120,160,255,.35);background:rgba(15,23,48,.97);color:var(--text-main,#e5ecff);font-size:12.5px;line-height:1.5;box-shadow:0 18px 50px rgba(0,0,0,.5)}
+.coord-popup-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+.coord-popup-head .coord-title{font-size:15px;font-weight:700}
+.coord-popup button{border-radius:999px;padding:3px 11px;font-size:12px;line-height:1.5}
+.coord-popup .coord-row{gap:7px}
