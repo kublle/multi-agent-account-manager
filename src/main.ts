@@ -4234,6 +4234,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       groupTargets[gid] = [];
       groupAutoChannels[gid] = [];
     }
+    groupTargetMenuOpen = false;
     rerenderPreservingScroll();
   });
 
@@ -4255,6 +4256,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       }
       groupAutoChannels[gid] = currentAuto;
       if (currentAuto.length > 0) groupAllSelected[gid] = false;
+      groupTargetMenuOpen = false;
       rerenderPreservingScroll();
     });
   });
@@ -4289,6 +4291,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         groupAutoChannels[gid] = (groupAutoChannels[gid] ?? []).filter((c) => c !== catId);
       }
       if ((groupTargets[gid] ?? []).length > 0) groupAllSelected[gid] = false;
+      groupTargetMenuOpen = false;
       rerenderPreservingScroll();
     });
   });
@@ -4310,6 +4313,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       }
       groupTargets[gid] = current;
       if (current.length > 0) groupAllSelected[gid] = false;
+      groupTargetMenuOpen = false;
       rerenderPreservingScroll();
     });
   });
