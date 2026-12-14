@@ -314,7 +314,7 @@ where
         accumulated.push_str(&delta);
       }
     }
-    if !accumulated.is_empty() && last_emit.elapsed() >= Duration::from_millis(180) {
+    if !accumulated.is_empty() && last_emit.elapsed() >= Duration::from_millis(100) {
       last_emit = Instant::now();
       on_progress(accumulated.trim().to_string());
     }
@@ -511,7 +511,7 @@ where
     match tokio::time::timeout(remain, rx.recv()).await {
       Ok(Some(CliStreamEvent::Stdout(chunk))) => {
         stdout_acc.push_str(&chunk);
-        if last_emit.elapsed() >= Duration::from_millis(180) && !stdout_acc.trim().is_empty() {
+        if last_emit.elapsed() >= Duration::from_millis(100) && !stdout_acc.trim().is_empty() {
           last_emit = Instant::now();
           on_progress(stdout_acc.trim().to_string());
         }

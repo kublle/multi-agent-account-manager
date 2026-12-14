@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import "./styles.css";
+import { PROVIDER_LOGO_DATA } from "./provider-logos";
 import type {
   AccountKey,
   AccountRecord,
@@ -199,6 +200,18 @@ type ProviderLogoSpec = { src: string; fullBleed: boolean; monoDark?: boolean };
 const PROVIDER_LOGOS: Record<string, ProviderLogoSpec> = {
   muse: { src: "/logos/muse.png", fullBleed: true },
   hark: { src: "/logos/hark.svg", fullBleed: false, monoDark: true },
+  todayai: { src: PROVIDER_LOGO_DATA["todayai"], fullBleed: true },
+  chatgpt: { src: PROVIDER_LOGO_DATA["chatgpt"], fullBleed: true },
+  grok: { src: PROVIDER_LOGO_DATA["grok"], fullBleed: true },
+  workbuddy: { src: PROVIDER_LOGO_DATA["workbuddy"], fullBleed: false },
+  doubao: { src: PROVIDER_LOGO_DATA["doubao"], fullBleed: true },
+  xiaodou: { src: PROVIDER_LOGO_DATA["xiaodou"], fullBleed: true },
+  deepseek: { src: PROVIDER_LOGO_DATA["deepseek"], fullBleed: false },
+  "deepseek-harness": { src: PROVIDER_LOGO_DATA["deepseek-harness"], fullBleed: false },
+  gemini: { src: PROVIDER_LOGO_DATA["gemini"], fullBleed: false },
+  claude: { src: PROVIDER_LOGO_DATA["claude"], fullBleed: true },
+  xingchen: { src: PROVIDER_LOGO_DATA["xingchen"], fullBleed: true },
+  codex: { src: PROVIDER_LOGO_DATA["codex"], fullBleed: true },
 };
 
 const GROUP_SKILL_PRESETS: Array<Omit<GroupSharedSkill, "id" | "enabled">> = [
@@ -306,7 +319,7 @@ function loadSavedThemeMode(): ThemeMode {
   } catch {
     // ignore storage errors
   }
-  return "system";
+  return "dark";
 }
 
 function effectiveTheme(): "light" | "dark" {
@@ -467,13 +480,9 @@ function isMobilePlatform(platform: ManagerSnapshot["platform"] | undefined): bo
   return platform === "android" || platform === "ios";
 }
 
-function syncViewModeFromSnapshot(state: ManagerSnapshot | null): void {
-  if (!state) return;
-  if (state.activeGroupId) {
-    viewMode = "groups";
-  } else if (state.activeAccount || state.switchingAccount) {
-    viewMode = "provider";
-  }
+function syncViewModeFromSnapshot(_state: ManagerSnapshot | null): void {
+  // 爹爹定版：打开软件直接跳首页（账号页），不被上次的 activeGroupId 拉进群聊；
+  // 进群聊只走显式点击（群聊按钮/建群），那些入口自己设置 viewMode。
 }
 
 function findAccountPageError(
@@ -628,6 +637,8 @@ function resolveGroupMessageSenderName(state: ManagerSnapshot, msg: GroupChatMes
   return acc?.alias || msg.senderName;
 }
 
+function bubbleColorIndex(key: string): number { let h = 0; for (const ch of key) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return h % 8; }
+
 function renderMemberAvatarNode(
   _state: ManagerSnapshot,
   acc: AccountRecord | undefined,
@@ -642,6 +653,10 @@ function renderMemberAvatarNode(
   }
   if (acc?.avatarUrl) {
     return `<div class="avatar has-photo ${escapeHtml(extraClass)}"><img src="${escapeHtml(acc.avatarUrl)}" class="avatar-photo" alt="" draggable="false" /></div>`;
+  }
+  const logoCfg = acc ? PROVIDER_LOGOS[canonicalProviderId(acc.providerId)] : undefined;
+  if (logoCfg) {
+    return `<div class="avatar has-photo platform-avatar ${escapeHtml(extraClass)}"><img src="${logoCfg.src}" class="avatar-photo" alt="" draggable="false" /></div>`;
   }
   const cls = acc ? acc.providerId : "custom";
   const initial = Array.from((acc?.alias || fallbackName).trim())[0]?.toUpperCase() || "#";
@@ -2541,16 +2556,14 @@ function renderMiddleContent(state: ManagerSnapshot, provider: ProviderInfo): st
     )
     .join("");
 
-  const hasUpdate = Boolean(updateState.result?.hasUpdate);
   const mobileSyncBtn = isMobile
     ? `<button id="sync-btn" class="ghost-icon-btn" type="button" title="多端加密同步">${ICON_SYNC}</button>`
     : "";
   const mobileThemeBtn = isMobile
     ? `<button id="theme-toggle-btn" class="ghost-icon-btn" type="button" title="主题：${themeLabel(themeMode)}（点击切换）">${themeIcon(themeMode)}</button>`
     : "";
-  const mobileUpdateBtn = isMobile
-    ? `<button id="check-update-btn" class="ghost-icon-btn update-trigger-btn ${hasUpdate ? "has-update" : ""}" type="button" title="${hasUpdate ? `发现新版本 v${escapeHtml(updateState.result!.latestVersion)}` : "检查更新"}">${ICON_UPDATE}${hasUpdate ? `<span class="update-dot"></span>` : ""}</button>`
-    : "";
+  // 更新入口已移到顶部栏 API 左边（见 mobile-tabs），此处不再放图标按钮，避免重复 id
+  const mobileUpdateBtn = "";
 
   const headerBtnHtml = provider.enabled
     ? `
@@ -3471,7 +3484,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
                     <span class="group-msg-time">${formatShortTime(msg.createdAtMs)}</span>
                     ${statusPill}
                   </div>
-                  <div class="group-bubble assistant ${msg.status === "needs_auth" ? "needs-auth" : msg.status === "error" ? "has-error" : ""}">
+                  <div class="group-bubble assistant bubble-${bubbleColorIndex(senderKey ? `${senderKey.providerId}:${senderKey.uuid}` : senderDisplayName)} ${msg.status === "needs_auth" ? "needs-auth" : msg.status === "error" ? "has-error" : ""}">
                     ${bodyContent}
                     ${authCard}
                     ${pinHoverAction}
@@ -3485,13 +3498,12 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
   return `
     <main class="group-chat-stage">
       <div class="group-chat-header">
-        <div class="group-header-main">
           <div class="group-header-title-row">
             ${isMobile ? `<button id="mobile-group-back-btn" class="btn mobile-group-back-btn" type="button">‹ 群聊列表</button>` : ""}
             <h2 class="group-chat-title">${escapeHtml(activeGroup.name)}</h2>
-            <button id="group-members-toggle-btn" class="count-badge group-members-badge ${groupMembersOpen ? "active" : ""}" type="button" aria-expanded="${groupMembersOpen}" title="点击展开本群成员">${activeGroup.members.length} 位成员 ${groupMembersOpen ? "▴" : "▾"}</button>
-          </div>
-          ${groupMembersOpen ? `<div class="group-member-bar">
+            <div class="group-dropdown-wrap group-members-wrap">
+            <button id="group-members-toggle-btn" class="count-badge group-members-badge ${groupMembersOpen ? "active" : ""}" type="button" aria-expanded="${groupMembersOpen}" aria-haspopup="true" title="点击展开本群成员">${activeGroup.members.length} 位成员 ${groupMembersOpen ? "▴" : "▾"}</button>
+          ${groupMembersOpen ? `<div class="group-dropdown-panel group-members-panel" role="menu"><div class="group-member-bar">
             ${groupByMemberCategory(state, memberEntries)
               .map(
                 (cat) => `
@@ -3529,10 +3541,11 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
                 `
               )
               .join("")}
-          </div>` : ""}
-        </div>
-        <button id="group-edit-toggle-btn" class="btn group-header-toggle ${groupEditOpen || newTopicConfirmGroupId === activeGroup.id ? "active" : ""}" type="button" aria-expanded="${groupEditOpen}">编辑群聊 ${groupEditOpen ? "▴" : "▾"}</button>
-        ${groupEditOpen || newTopicConfirmGroupId === activeGroup.id ? `<div class="group-header-actions">
+          </div></div>` : ""}
+            </div>
+            <div class="group-dropdown-wrap group-edit-wrap">
+        <button id="group-edit-toggle-btn" class="btn group-header-toggle ${groupEditOpen || newTopicConfirmGroupId === activeGroup.id ? "active" : ""}" type="button" aria-expanded="${groupEditOpen}" aria-haspopup="true">编辑群聊 ${groupEditOpen ? "▴" : "▾"}</button>
+        ${groupEditOpen || newTopicConfirmGroupId === activeGroup.id ? `<div class="group-dropdown-panel group-edit-panel" role="menu"><div class="group-header-actions">
           ${newTopicConfirmGroupId === activeGroup.id
             ? `
               <div class="new-topic-confirm">
@@ -3549,46 +3562,14 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
           <button id="group-edit-members-btn" class="btn" type="button">编辑成员</button>
           <button id="group-clear-msgs-btn" class="btn" type="button" ${activeGroup.messages.length === 0 ? "disabled" : ""}>清空记录</button>
             `}
-        </div>` : ""}
+        </div></div>` : ""}
+            </div>
+          </div>
       </div>
       <div class="group-messages">${msgsHtml}</div>
       <div class="group-composer">
         <div class="group-workflow-bar">
-          <div class="workflow-mode-group">
-            <span class="workflow-label">模式</span>
-            <button class="workflow-mode-btn ${workflowMode === "parallel" ? "active" : ""}" data-workflow-mode="parallel" type="button">并行</button>
-            <button class="workflow-mode-btn ${workflowMode === "review" ? "active" : ""}" data-workflow-mode="review" type="button">评审流</button>
-            <button class="workflow-mode-btn ${workflowMode === "a2a_relay" ? "active" : ""}" data-workflow-mode="a2a_relay" type="button">A2A接力</button>
-            <button class="workflow-mode-btn ${workflowMode === "captain" ? "active" : ""}" data-workflow-mode="captain" type="button">队长分发</button>
-          </div>
-          ${workflowMode === "a2a_relay" ? `
-            <div class="workflow-hops-group">
-              <span class="workflow-label">接力上限</span>
-              <button class="workflow-hop-btn ${maxRelayHops === 1 ? "active" : ""}" data-relay-hops="1" type="button">1跳</button>
-              <button class="workflow-hop-btn ${maxRelayHops === 2 ? "active" : ""}" data-relay-hops="2" type="button">2跳</button>
-              <button class="workflow-hop-btn ${maxRelayHops === 3 ? "active" : ""}" data-relay-hops="3" type="button">3跳</button>
-            </div>
-          ` : ""}
-          ${workflowMode === "captain" ? `
-            <div class="workflow-hops-group">
-              <span class="workflow-label">队长</span>
-              <select id="group-captain-select" class="modal-input captain-select" aria-label="选择队长">
-                <option value="">默认第一位成员</option>
-                ${activeGroup.members.map((m) => {
-                  const acc = state.accounts.find((a) => a.providerId === m.providerId && a.uuid === m.uuid);
-                  const ext = (state.externalAgents ?? []).find((e) => e.id === m.uuid);
-                  const label = acc?.alias ?? ext?.name ?? m.uuid.slice(0, 6);
-                  const selected = activeGroup.captain && sameAccountKey(activeGroup.captain, m) ? "selected" : "";
-                  return `<option value="${escapeHtml(m.providerId)}:${escapeHtml(m.uuid)}" ${selected}>${escapeHtml(label)}</option>`;
-                }).join("")}
-              </select>
-            </div>
-          ` : ""}
-        </div>
-        ${groupComposerAlert ? `<div class="group-composer-alert" role="alert">${escapeHtml(groupComposerAlert)}</div>` : ""}
-        <div id="group-target-hint" class="group-composer-hint">${escapeHtml(targetHint)}</div>
-        <div class="group-input-wrap">
-          <div id="group-mention-menu" class="group-mention-menu" hidden></div>
+          <div class="group-target-wrap">
           <button id="group-target-menu-btn" class="group-target-menu-btn ${allSelected || selectedTargets.length > 0 || selectedAutoChannels.length > 0 ? "active" : ""}" type="button" aria-expanded="${groupTargetMenuOpen}" title="点击展开选择点名对象">${escapeHtml(targetMenuLabel)} ${groupTargetMenuOpen ? "▴" : "▾"}</button>
           ${groupTargetMenuOpen ? `<div class="group-target-menu">
           <div class="group-target-chips grouped">
@@ -3646,11 +3627,47 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
             .join("")}
           </div>
           </div>` : ""}
+          </div>
+          <div class="workflow-mode-group">
+            <span class="workflow-label">模式</span>
+            <button class="workflow-mode-btn ${workflowMode === "parallel" ? "active" : ""}" data-workflow-mode="parallel" type="button">并行</button>
+            <button class="workflow-mode-btn ${workflowMode === "review" ? "active" : ""}" data-workflow-mode="review" type="button">评审流</button>
+            <button class="workflow-mode-btn ${workflowMode === "a2a_relay" ? "active" : ""}" data-workflow-mode="a2a_relay" type="button">A2A接力</button>
+            <button class="workflow-mode-btn ${workflowMode === "captain" ? "active" : ""}" data-workflow-mode="captain" type="button">队长分发</button>
+          </div>
+          ${workflowMode === "a2a_relay" ? `
+            <div class="workflow-hops-group">
+              <span class="workflow-label">接力上限</span>
+              <button class="workflow-hop-btn ${maxRelayHops === 1 ? "active" : ""}" data-relay-hops="1" type="button">1跳</button>
+              <button class="workflow-hop-btn ${maxRelayHops === 2 ? "active" : ""}" data-relay-hops="2" type="button">2跳</button>
+              <button class="workflow-hop-btn ${maxRelayHops === 3 ? "active" : ""}" data-relay-hops="3" type="button">3跳</button>
+            </div>
+          ` : ""}
+          ${workflowMode === "captain" ? `
+            <div class="workflow-hops-group">
+              <span class="workflow-label">队长</span>
+              <select id="group-captain-select" class="modal-input captain-select" aria-label="选择队长">
+                <option value="">默认第一位成员</option>
+                ${activeGroup.members.map((m) => {
+                  const acc = state.accounts.find((a) => a.providerId === m.providerId && a.uuid === m.uuid);
+                  const ext = (state.externalAgents ?? []).find((e) => e.id === m.uuid);
+                  const label = acc?.alias ?? ext?.name ?? m.uuid.slice(0, 6);
+                  const selected = activeGroup.captain && sameAccountKey(activeGroup.captain, m) ? "selected" : "";
+                  return `<option value="${escapeHtml(m.providerId)}:${escapeHtml(m.uuid)}" ${selected}>${escapeHtml(label)}</option>`;
+                }).join("")}
+              </select>
+            </div>
+          ` : ""}
+        </div>
+        ${groupComposerAlert ? `<div class="group-composer-alert" role="alert">${escapeHtml(groupComposerAlert)}</div>` : ""}
+        <div id="group-target-hint" class="group-composer-hint">${escapeHtml(targetHint)}</div>
+        <div class="group-input-wrap">
+          <div id="group-mention-menu" class="group-mention-menu" hidden></div>
           <div class="group-input-row">
             <textarea
               id="group-chat-input"
               class="group-chat-input"
-              rows="2"
+              rows="4"
               maxlength="4000"
               placeholder="喊谁谁回：@所有人全体响应，@名字只有他响应（Enter 发送）"
             >${escapeHtml(draftVal)}</textarea>
@@ -3723,8 +3740,11 @@ function render(): void {
             ${mobileProviderMenuOpen ? `<div class="mobile-provider-backdrop" data-close-provider-menu="1"></div><div class="mobile-provider-menu" role="listbox">${topProviderOptions(snapshot).map((opt) => `<button class="mobile-provider-item ${opt.id === provider.id ? "active" : ""}" data-mobile-provider="${escapeHtml(opt.id)}" type="button">${escapeHtml(opt.label)}</button>`).join("")}</div>` : ""}
           </div>
           <button id="mobile-online-agents-btn" class="mobile-top-btn mobile-online-btn" type="button" aria-label="查看在线 Agent 列表"><span class="online-agent-dot" aria-hidden="true"></span>全体在线 ${onlineAgentEntries(snapshot).length}</button>
-          <button id="mobile-api-btn" class="mobile-top-btn" type="button">API</button>
-          <button id="mobile-group-tab-btn" class="mobile-top-btn ${isGroupsView ? "active" : ""}" type="button">群聊${anyGroupNeedsAuth ? "•" : ""}</button>
+          <div class="mobile-tabs-right">
+            <button id="check-update-btn" class="mobile-top-btn mobile-update-btn update-trigger-btn ${updateState.result?.hasUpdate ? "has-update" : ""}" type="button" title="${updateState.result?.hasUpdate ? `发现新版本 v${escapeHtml(updateState.result.latestVersion)}` : "检查更新"}">${updateState.result?.hasUpdate ? "新版本" : "更新"}${updateState.result?.hasUpdate ? `<span class="update-dot"></span>` : ""}</button>
+            <button id="mobile-api-btn" class="mobile-top-btn" type="button">API</button>
+            <button id="mobile-group-tab-btn" class="mobile-top-btn ${isGroupsView ? "active" : ""}" type="button">群聊${anyGroupNeedsAuth ? "•" : ""}</button>
+          </div>
         </div>
         ${showMobileGroupChat
           ? `<div class="mobile-group-chat-pane">${renderGroupRightStage(snapshot)}${renderModal(snapshot, provider)}</div>`
@@ -4192,10 +4212,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document.querySelector("#group-members-toggle-btn")?.addEventListener("click", () => {
     groupMembersOpen = !groupMembersOpen;
+    if (groupMembersOpen) groupEditOpen = false;
     rerenderPreservingScroll();
   });
   document.querySelector("#group-edit-toggle-btn")?.addEventListener("click", () => {
     groupEditOpen = !groupEditOpen;
+    if (groupEditOpen) groupMembersOpen = false;
     rerenderPreservingScroll();
   });
   document.querySelector("#group-target-menu-btn")?.addEventListener("click", () => {
@@ -6435,7 +6457,7 @@ async function bootstrap(): Promise<void> {
     // 群聊流式更新高频全量重渲染会卡死：合并到 150ms 一帧（原 250ms，
     // 配合后端 350ms 快照节流，首字上屏更快且帧率仍可控）
     const now = Date.now();
-    if (now - lastSnapshotRenderAt >= 150) {
+    if (now - lastSnapshotRenderAt >= 80) {
       lastSnapshotRenderAt = now;
       saveScrollPosition();
       render();
@@ -6447,7 +6469,7 @@ async function bootstrap(): Promise<void> {
         saveScrollPosition();
         render();
         restoreScrollPosition();
-      }, 160);
+      }, 85);
     }
   });
 

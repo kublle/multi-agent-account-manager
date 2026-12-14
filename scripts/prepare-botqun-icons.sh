@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# BOT群图标：从 icon-src 的 base64 源图生成各平台尺寸（仓库里不存二进制图标）
+# 智群图标：从 icon-src 的 base64 源图生成各平台尺寸
+# 注意：tauri icon 在 gen/android 存在时直接写 gen 的 mipmap；
+# 不要再把 src-tauri/icons/android 拷回 gen，会用旧图覆盖新图（v0.4.0 图标没更新的根源）。
 set -e
 cd "$(dirname "$0")/.."
 if [ -f icon-src/botqun-icon-1024.png.b64 ]; then
@@ -8,9 +10,5 @@ if [ -f icon-src/botqun-icon-1024.png.b64 ]; then
   cp /tmp/botqun-icon.png public/logos/app-logo.png
   if [ -x node_modules/.bin/tauri ]; then
     node_modules/.bin/tauri icon /tmp/botqun-icon.png
-    # Android gen 目录若已 init，同步新 mipmap 过去
-    if [ -d src-tauri/gen/android/app/src/main/res ] && [ -d src-tauri/icons/android ]; then
-      cp -R src-tauri/icons/android/mipmap-* src-tauri/gen/android/app/src/main/res/ 2>/dev/null || true
-    fi
   fi
 fi

@@ -4445,22 +4445,22 @@ body,
   border-color: var(--primary);
   box-shadow: 0 2px 6px rgba(0, 100, 224, 0.28);
 }
-/* 爹地要求：右上角 API / 群聊靠右对齐，贴右边 */
-#mobile-api-btn {
+/* 爹爹要求：顶部栏顺序 全体在线 | 更新 | API | 群聊，更新/API/群聊靠右贴边 */
+#check-update-btn.mobile-update-btn {
   margin-left: auto;
+  position: relative;
 }
-/* 爹地要求：顶部中间在线 Agent 按键，点击显示在线账号列表 */
+/* 顶部在线 Agent 按键，点击显示在线账号列表；与更新/API/群聊顺序排列不重叠 */
 .mobile-online-btn {
-  position: absolute;
-  left: 50%;
-  top: 7px;
-  transform: translateX(-50%);
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 0 10px;
-  z-index: 2;
+  gap: 5px;
+  padding: 0 8px;
 }
+/* 顶部栏加了更新按钮后收窄，避免窄屏挤压重叠 */
+.mobile-tabs { gap: 5px; }
+.mobile-tabs .mobile-top-btn { padding: 0 9px; font-size: 13px; }
+.mobile-tabs .mobile-provider-picker { max-width: 96px; }
 .online-agent-dot {
   width: 8px;
   height: 8px;
@@ -4536,3 +4536,129 @@ body,
 .group-chat-header{flex-wrap:wrap}
 #group-edit-toggle-btn{margin-left:auto;flex-shrink:0}
 .group-header-actions{flex-basis:100%}
+
+/* v0.4.1 群聊标题行对齐 + 成员/编辑下拉弹窗（可上下滑动） */
+.group-chat-header{flex-wrap:nowrap;align-items:center}
+.mobile-shell .group-chat-header{flex-direction:row;align-items:center;padding:8px 12px}
+.group-header-title-row{flex:1;min-width:0;width:100%;flex-wrap:nowrap}
+.mobile-shell .group-header-title-row{flex-wrap:nowrap}
+.group-dropdown-wrap{position:relative;flex-shrink:0}
+.group-edit-wrap{margin-left:0;align-self:flex-start}
+.group-dropdown-panel{position:absolute;top:calc(100% + 6px);z-index:70;max-height:min(60vh,340px);overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;background:var(--list-bg);border:1px solid var(--border-strong);border-radius:12px;padding:10px;box-shadow:0 12px 32px rgba(15,23,42,.18)}
+.group-members-panel{left:auto;right:0;width:min(300px,82vw)}
+.group-members-panel .group-member-bar{margin-top:0;flex-direction:column;flex-wrap:nowrap;align-items:stretch;gap:8px}
+.group-members-panel .member-category-group{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.group-edit-panel{left:0;right:auto;width:min(240px,82vw)}
+.group-edit-panel .group-header-actions{flex-basis:auto;flex-direction:column;align-items:stretch;gap:6px}
+.group-edit-panel .group-header-actions .btn{justify-content:flex-start;text-align:left;min-height:38px}
+.group-edit-panel .new-topic-confirm{display:flex;flex-direction:column;align-items:stretch;gap:6px}
+
+/* 编辑群聊在顶部右上角「群聊」按钮下方（爹爹2026-12-15定），右对齐 */
+.group-chat-header{flex-direction:column;align-items:stretch;gap:6px}
+.group-edit-wrap{align-self:flex-end;margin-left:auto}
+.group-edit-panel{left:auto;right:0}
+.mobile-shell .group-chat-header{flex-direction:column;align-items:stretch}
+.group-dropdown-panel{box-sizing:border-box}
+.group-members-panel .group-member-bar{width:100%;min-width:0}
+.group-members-panel .member-category-group{width:100%;min-width:0;flex-wrap:wrap}
+.group-dropdown-panel{overflow-x:hidden}
+.group-members-panel .group-member-bar{display:block}
+.group-members-panel .member-category-group{display:flex;flex-wrap:wrap;width:auto}
+.group-members-panel{left:0;right:auto}
+.mobile-shell .group-members-panel{left:-110px;right:auto;width:min(300px,86vw)}
+
+/* 编辑群聊上移与「5位成员」同排（爹爹2026-12-15定）：标题行 群聊列表|群聊1|5位成员|编辑群聊 */
+.group-chat-header{flex-direction:row;align-items:center}
+.mobile-shell .group-chat-header{flex-direction:row;align-items:center}
+.group-header-title-row{display:flex;align-items:center;gap:8px;flex-wrap:nowrap;width:100%}
+.group-edit-wrap{align-self:center;margin-left:auto;flex-shrink:0}
+#group-edit-toggle-btn{margin-left:0}
+.group-edit-panel{left:auto;right:0}
+
+/* 顶部栏/标题行文字横排不换行（爹爹2026-12-15：竖排修复） */
+.mobile-tabs{flex-wrap:nowrap;gap:4px;padding:7px 6px}
+.mobile-tabs>*{flex-shrink:0;min-width:0}
+.mobile-tabs .mobile-top-btn,.mobile-tabs .mobile-provider-select{white-space:nowrap;word-break:keep-all;line-height:1}
+.mobile-tabs .mobile-top-btn{padding:0 7px;font-size:12.5px}
+.mobile-tabs .mobile-provider-picker{max-width:88px;flex:0 1 auto}
+.mobile-tabs .mobile-provider-select{width:100%;overflow:hidden;text-overflow:ellipsis;padding:0 7px;font-size:12.5px}
+.mobile-tabs .mobile-online-btn{padding:0 6px;gap:4px}
+.group-header-title-row{flex-wrap:nowrap;gap:6px}
+.group-header-title-row>*{flex-shrink:0;white-space:nowrap;word-break:keep-all}
+.group-header-title-row .group-chat-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.mobile-shell .group-chat-header{padding:8px 8px}
+
+/* 下拉弹窗收窄（爹爹2026-12-15：太宽了） */
+.group-members-panel,.mobile-shell .group-members-panel{width:min(220px,72vw)}
+.group-edit-panel{width:min(180px,64vw)}
+.group-dropdown-panel{padding:8px}
+
+/* 全体在线顶部居中（爹爹2026-12-15定） */
+.mobile-tabs{display:grid;grid-template-columns:1fr auto 1fr;align-items:center}
+.mobile-tabs .mobile-provider-picker{justify-self:start}
+.mobile-tabs .mobile-online-btn{justify-self:center}
+#check-update-btn.mobile-update-btn{margin-left:0;justify-self:end}
+.mobile-tabs #mobile-api-btn,.mobile-tabs #mobile-group-tab-btn{justify-self:end}
+/* 右侧三钮同列需横排：用负间距并排靠右 */
+.mobile-tabs{grid-template-columns:auto 1fr auto auto auto}
+.mobile-tabs .mobile-online-btn{justify-self:center}
+
+/* 顶部栏统一排列（爹爹2026-12-15：两张预览图顶部不一致，统一）：
+   左平台下拉 | 全体在线真居中 | 右侧更新/API/群聊靠右，三等分网格 */
+.mobile-tabs{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:4px}
+.mobile-tabs .mobile-provider-picker{justify-self:start;min-width:0}
+.mobile-tabs .mobile-online-btn{justify-self:center}
+.mobile-tabs-right{display:flex;align-items:center;gap:4px;justify-self:end;min-width:0}
+.mobile-tabs-right .mobile-top-btn{flex-shrink:0}
+#check-update-btn.mobile-update-btn{margin-left:0}
+
+/* 编辑群聊弹窗再窄一点（爹爹2026-12-15） */
+.group-edit-panel{width:min(150px,52vw)}
+
+/* ===== 智群 UI 方案3定版（爹爹2026-12-15）：深色科技感玻璃风 ===== */
+:root[data-theme="dark"]{
+  --rail-bg:rgba(13,18,32,.92);--rail-hover:rgba(59,130,246,.16);--rail-active:rgba(59,130,246,.26);
+  --list-bg:#0b101d;--stage-bg:#0b101d;--card-hover:rgba(59,130,246,.10);--card-active:rgba(59,130,246,.18);
+  --card-active-border:rgba(96,165,250,.55);--border:rgba(148,163,184,.16);--border-strong:rgba(148,163,184,.30);
+  --text-main:#eef2ff;--text-sub:#a5b4cf;--text-muted:#71809c;--primary:#2563eb;--primary-hover:#1d4ed8;
+  --primary-soft:rgba(59,130,246,.20);
+}
+:root[data-theme="dark"] body,:root[data-theme="dark"] #app{
+  background:radial-gradient(720px 420px at 12% -6%,rgba(37,99,235,.34),transparent 62%),radial-gradient(640px 420px at 105% 8%,rgba(124,58,237,.28),transparent 60%),#070b14;
+}
+:root[data-theme="dark"] .mobile-shell,:root[data-theme="dark"] .desktop-shell{background:transparent}
+:root[data-theme="dark"] .mobile-tabs{background:rgba(11,16,29,.82);backdrop-filter:blur(14px);border-bottom:1px solid var(--border)}
+:root[data-theme="dark"] .mobile-top-btn,:root[data-theme="dark"] .mobile-provider-select{
+  background:rgba(30,41,59,.55);border-color:var(--border-strong);color:var(--text-main);backdrop-filter:blur(10px)}
+:root[data-theme="dark"] .mobile-top-btn.active{background:linear-gradient(135deg,#2563eb,#06b6d4);border-color:transparent;color:#fff}
+:root[data-theme="dark"] .mobile-online-btn{background:rgba(16,185,129,.14);border-color:rgba(16,185,129,.4)}
+:root[data-theme="dark"] .online-agent-dot{box-shadow:0 0 8px #10b981}
+:root[data-theme="dark"] .account-row,:root[data-theme="dark"] .group-card,:root[data-theme="dark"] .ext-agent-card,
+:root[data-theme="dark"] .group-dropdown-panel,:root[data-theme="dark"] .group-target-menu,:root[data-theme="dark"] .mobile-provider-menu{
+  background:rgba(21,28,45,.72);border:1px solid var(--border);backdrop-filter:blur(14px);border-radius:16px}
+:root[data-theme="dark"] .btn{background:rgba(30,41,59,.6);border-color:var(--border-strong);color:var(--text-main)}
+:root[data-theme="dark"] .btn.primary{background:linear-gradient(135deg,#2563eb,#06b6d4);border-color:transparent;color:#fff}
+:root[data-theme="dark"] .group-chat-header{background:rgba(11,16,29,.7);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
+:root[data-theme="dark"] .group-empty-chat{background:rgba(21,28,45,.55);border:1px dashed var(--border-strong);border-radius:18px}
+.avatar.platform-avatar{background:#fff;padding:0;overflow:hidden}
+.avatar.platform-avatar .avatar-photo{width:100%;height:100%;object-fit:cover;border-radius:inherit}
+/* 每人气泡不同颜色 */
+.group-bubble.assistant{border:1px solid var(--border)}
+.group-bubble.bubble-0{background:rgba(37,99,235,.20)} .group-bubble.bubble-1{background:rgba(236,72,153,.18)}
+.group-bubble.bubble-2{background:rgba(16,185,129,.18)} .group-bubble.bubble-3{background:rgba(245,158,11,.20)}
+.group-bubble.bubble-4{background:rgba(139,92,246,.20)} .group-bubble.bubble-5{background:rgba(6,182,212,.18)}
+.group-bubble.bubble-6{background:rgba(249,115,22,.18)} .group-bubble.bubble-7{background:rgba(132,204,22,.16)}
+:root[data-theme="dark"] .group-bubble.user{background:linear-gradient(135deg,#2563eb,#06b6d4);color:#fff;border:none}
+/* 点名在并行前面 */
+.group-target-wrap{position:relative;flex:0 0 auto}
+.group-target-wrap .group-target-menu-btn{position:static;height:26px;padding:0 10px;font-size:11.5px}
+.group-target-wrap .group-target-menu{left:0;bottom:auto;top:calc(100% + 6px);width:min(300px,86vw)}
+/* 群聊大输入框，发送在框内右下 */
+.group-input-wrap{margin-top:6px}
+.group-input-row{position:relative;display:block}
+.group-chat-input{width:100%;min-height:104px;padding:12px 84px 12px 14px;font-size:15px;line-height:1.5;border-radius:18px;resize:vertical}
+.mobile-shell .group-chat-input{min-height:104px;font-size:15px;padding:12px 84px 12px 14px}
+.group-send-btn{position:absolute;right:10px;bottom:10px;min-width:64px;min-height:40px;border-radius:12px;z-index:5}
+:root[data-theme="dark"] .group-chat-input{background:rgba(21,28,45,.78);border:1px solid var(--border-strong);color:var(--text-main);backdrop-filter:blur(12px)}
+:root[data-theme="dark"] .workflow-mode-btn,:root[data-theme="dark"] .group-target-menu-btn{background:rgba(30,41,59,.55);border-color:var(--border-strong);color:var(--text-sub)}
+:root[data-theme="dark"] .workflow-mode-btn.active,:root[data-theme="dark"] .group-target-menu-btn.active{background:linear-gradient(135deg,#2563eb,#06b6d4);color:#fff;border-color:transparent}

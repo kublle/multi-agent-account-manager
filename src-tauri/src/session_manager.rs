@@ -14291,13 +14291,13 @@ impl SessionManager {
     // 且流式快照已节流。总时长按 deadline 算，eval 耗时计入。
     while std::time::Instant::now() < turn_deadline {
       let poll_wait_ms = if poll_tick == 0 {
-        350
+        180
       } else if unchanged_ticks >= 4 {
-        1200
+        900
       } else if last_text.is_empty() {
-        600
+        350
       } else {
-        700
+        450
       };
       poll_tick += 1;
       let remaining = turn_deadline.saturating_duration_since(std::time::Instant::now());
@@ -14520,7 +14520,7 @@ impl SessionManager {
   ) -> tauri::async_runtime::JoinHandle<()> {
     let mgr = Arc::clone(self);
     tauri::async_runtime::spawn(async move {
-      const FWD_THROTTLE_MS: u64 = 250;
+      const FWD_THROTTLE_MS: u64 = 120;
       let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
       let mut pending: Option<String> = None;
       loop {
@@ -15546,7 +15546,7 @@ impl SessionManager {
       // 轮询总时长按 deadline 算（eval 耗时计入），不再是固定 420 次
       while std::time::Instant::now() < turn_deadline {
         let remaining = turn_deadline.saturating_duration_since(std::time::Instant::now());
-        tokio::time::sleep(remaining.min(std::time::Duration::from_millis(350))).await;
+        tokio::time::sleep(remaining.min(std::time::Duration::from_millis(220))).await;
         let res = match Self::eval_json_callback(&wv, &poll_js).await {
           Some(v) => {
             poll_eval_misses = 0;
