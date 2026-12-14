@@ -59,6 +59,9 @@ jobs:
           workspaces: ./src-tauri -> target
       - run: npm ci
       - run: npm run tauri -- build ${{ matrix.build }} --ci
+        env:
+          ZHIQUN_UPDATE_TOKEN: ${{ secrets.ZHIQUN_UPDATE_TOKEN }}
+          ZHIQUN_UPDATE_REPO: ${{ vars.ZHIQUN_UPDATE_REPO }}
       - name: Pack macOS update archive
         if: matrix.name == 'macOS'
         run: |
@@ -109,11 +112,17 @@ jobs:
       - run: npm ci
       - run: npm run tauri -- android init --ci --skip-targets-install
       - name: Build test APK
+        env:
+          ZHIQUN_UPDATE_TOKEN: ${{ secrets.ZHIQUN_UPDATE_TOKEN }}
+          ZHIQUN_UPDATE_REPO: ${{ vars.ZHIQUN_UPDATE_REPO }}
         if: env.APK_VARIANT == 'debug'
         run: |
           npm run tauri -- android build --debug --apk --target aarch64 --ci
           cp src-tauri/gen/android/app/build/outputs/apk/arm64/debug/*.apk "$RUNNER_TEMP/account-manager-debug.apk"
       - name: Build release APK
+        env:
+          ZHIQUN_UPDATE_TOKEN: ${{ secrets.ZHIQUN_UPDATE_TOKEN }}
+          ZHIQUN_UPDATE_REPO: ${{ vars.ZHIQUN_UPDATE_REPO }}
         if: env.APK_VARIANT == 'release'
         run: npm run tauri -- android build --apk --target aarch64 --ci
       - name: Sign release APK
