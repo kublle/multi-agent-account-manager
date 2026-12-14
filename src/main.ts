@@ -397,6 +397,10 @@ const groupAutoChannels: Record<string, string[]> = {};
 // 全体必须明确点选才生效；默认没选任何人=没喊，发送会被拦下
 const groupAllSelected: Record<string, boolean> = {};
 let newTopicConfirmGroupId: string | null = null;
+// 群聊窗口收纳开关：成员条/编辑操作排/点名下拉默认收起，中间聊天区变长
+let groupMembersOpen = false;
+let groupEditOpen = false;
+let groupTargetMenuOpen = false;
 const groupScrollOffsets: Record<string, number> = {};
 let groupScrolledToBottom = true;
 let forceGroupScrollBottom = false;
@@ -3318,6 +3322,14 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
     (activeGroup.sharedContext?.trim() ? 1 : 0) +
     (activeGroup.sharedSkills ?? []).filter((s) => s.enabled).length;
   const canPinRound = Boolean(getLatestRoundCompletedReplies(state, activeGroup));
+  const targetMenuLabel = allSelected
+    ? "全体成员"
+    : selectedTargets.length > 0 || selectedAutoChannels.length > 0
+      ? [
+          ...selectedAutoChannels.map((c) => `${c.label}·自动`),
+          ...selectedTargets.map((t) => `@${resolveMemberMeta(state, t).alias}`),
+        ].join(" ")
+      : "选择点名";
 
   const msgsHtml =
     activeGroup.messages.length === 0
@@ -3465,9 +3477,9 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
           <div class="group-header-title-row">
             ${isMobile ? `<button id="mobile-group-back-btn" class="btn mobile-group-back-btn" type="button">‹ 群聊列表</button>` : ""}
             <h2 class="group-chat-title">${escapeHtml(activeGroup.name)}</h2>
-            <span class="count-badge">${activeGroup.members.length} 位成员</span>
+            <button id="group-members-toggle-btn" class="count-badge group-members-badge ${groupMembersOpen ? "active" : ""}" type="button" aria-expanded="${groupMembersOpen}" title="点击展开本群成员">${activeGroup.members.length} 位成员 ${groupMembersOpen ? "▴" : "▾"}</button>
           </div>
-          <div class="group-member-bar">
+          ${groupMembersOpen ? `<div class="group-member-bar">
             ${groupByMemberCategory(state, memberEntries)
               .map(
                 (cat) => `
@@ -3505,9 +3517,10 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
                 `
               )
               .join("")}
-          </div>
+          </div>` : ""}
         </div>
-        <div class="group-header-actions">
+        <button id="group-edit-toggle-btn" class="btn group-header-toggle ${groupEditOpen || newTopicConfirmGroupId === activeGroup.id ? "active" : ""}" type="button" aria-expanded="${groupEditOpen}">编辑群聊 ${groupEditOpen ? "▴" : "▾"}</button>
+        ${groupEditOpen || newTopicConfirmGroupId === activeGroup.id ? `<div class="group-header-actions">
           ${newTopicConfirmGroupId === activeGroup.id
             ? `
               <div class="new-topic-confirm">
@@ -3524,7 +3537,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
           <button id="group-edit-members-btn" class="btn" type="button">编辑成员</button>
           <button id="group-clear-msgs-btn" class="btn" type="button" ${activeGroup.messages.length === 0 ? "disabled" : ""}>清空记录</button>
             `}
-        </div>
+        </div>` : ""}
       </div>
       <div class="group-messages">${msgsHtml}</div>
       <div class="group-composer">
@@ -3560,7 +3573,13 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
             </div>
           ` : ""}
         </div>
-        <div class="group-target-chips grouped">
+        ${groupComposerAlert ? `<div class="group-composer-alert" role="alert">${escapeHtml(groupComposerAlert)}</div>` : ""}
+        <div id="group-target-hint" class="group-composer-hint">${escapeHtml(targetHint)}</div>
+        <div class="group-input-wrap">
+          <div id="group-mention-menu" class="group-mention-menu" hidden></div>
+          <button id="group-target-menu-btn" class="group-target-menu-btn ${allSelected || selectedTargets.length > 0 || selectedAutoChannels.length > 0 ? "active" : ""}" type="button" aria-expanded="${groupTargetMenuOpen}" title="点击展开选择点名对象">${escapeHtml(targetMenuLabel)} ${groupTargetMenuOpen ? "▴" : "▾"}</button>
+          ${groupTargetMenuOpen ? `<div class="group-target-menu">
+          <div class="group-target-chips grouped">
           <button class="group-target-chip ${allSelected ? "active" : ""}" data-group-target="all" type="button" title="明确点选后全体立刻响应；再点一次取消">全体成员</button>
           ${targetCategories
             .map((cat) => {
@@ -3613,11 +3632,8 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
               `;
             })
             .join("")}
-        </div>
-        ${groupComposerAlert ? `<div class="group-composer-alert" role="alert">${escapeHtml(groupComposerAlert)}</div>` : ""}
-        <div id="group-target-hint" class="group-composer-hint">${escapeHtml(targetHint)}</div>
-        <div class="group-input-wrap">
-          <div id="group-mention-menu" class="group-mention-menu" hidden></div>
+          </div>
+          </div>` : ""}
           <div class="group-input-row">
             <textarea
               id="group-chat-input"
@@ -4160,6 +4176,19 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         alreadyWarm ? null : { providerId: pid, uuid }
       );
     });
+  });
+
+  document.querySelector("#group-members-toggle-btn")?.addEventListener("click", () => {
+    groupMembersOpen = !groupMembersOpen;
+    rerenderPreservingScroll();
+  });
+  document.querySelector("#group-edit-toggle-btn")?.addEventListener("click", () => {
+    groupEditOpen = !groupEditOpen;
+    rerenderPreservingScroll();
+  });
+  document.querySelector("#group-target-menu-btn")?.addEventListener("click", () => {
+    groupTargetMenuOpen = !groupTargetMenuOpen;
+    rerenderPreservingScroll();
   });
 
   document.querySelector('[data-group-target="all"]')?.addEventListener("click", () => {

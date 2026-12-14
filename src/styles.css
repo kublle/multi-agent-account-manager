@@ -4517,3 +4517,22 @@ body,
 .mobile-provider-item:active{background:var(--primary-soft)}
 .mobile-top-btn{min-height:40px;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 .mobile-shell button{touch-action:manipulation}
+
+/* v0.4.0 群聊窗口收纳：成员/编辑/点名下拉 */
+.group-header-toggle{height:26px;padding:0 10px;font-size:12px;border-radius:999px;white-space:nowrap}
+.group-header-toggle.active{background:var(--primary-soft);border-color:rgba(0,100,224,.36);color:var(--primary);font-weight:600}
+.group-target-menu-btn{position:absolute;left:8px;top:-13px;z-index:41;max-width:70%;height:24px;padding:0 10px;border-radius:999px;border:1px solid var(--border-strong);background:var(--list-bg);color:var(--text-sub);font-size:11.5px;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;box-shadow:0 2px 8px rgba(15,23,42,.10)}
+.group-target-menu-btn.active{background:var(--primary-soft);border-color:rgba(0,100,224,.36);color:var(--primary);font-weight:600}
+.group-target-menu{position:absolute;left:0;bottom:calc(100% + 16px);z-index:40;max-width:100%;max-height:220px;overflow-y:auto;background:var(--list-bg);border:1px solid var(--border-strong);border-radius:12px;padding:10px;box-shadow:0 10px 28px rgba(15,23,42,.16)}
+.group-target-menu .group-target-chips.grouped{flex-wrap:wrap;overflow:visible}
+.group-input-wrap{margin-top:10px}
+.mobile-shell .group-chat-header{gap:6px;padding:8px 12px}
+.mobile-shell .group-header-actions{flex-wrap:wrap}
+
+.group-members-badge{cursor:pointer;border:1px solid transparent;font:inherit}
+.group-members-badge.active{background:var(--primary-soft);border-color:rgba(0,100,224,.36);color:var(--primary);font-weight:600}
+.group-chat-input{padding-top:16px}
+
+.group-chat-header{flex-wrap:wrap}
+#group-edit-toggle-btn{margin-left:auto;flex-shrink:0}
+.group-header-actions{flex-basis:100%}
