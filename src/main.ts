@@ -3575,6 +3575,54 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
       <div class="group-messages">${msgsHtml}</div>
       <div class="group-composer">
         <div class="group-workflow-bar">
+          <div class="workflow-mode-group">
+            <span class="workflow-label">模式</span>
+            <button class="workflow-mode-btn ${workflowMode === "parallel" ? "active" : ""}" data-workflow-mode="parallel" type="button">并行</button>
+            <button class="workflow-mode-btn ${workflowMode === "review" ? "active" : ""}" data-workflow-mode="review" type="button">评审流</button>
+            <button class="workflow-mode-btn ${workflowMode === "a2a_relay" ? "active" : ""}" data-workflow-mode="a2a_relay" type="button">智能体接力</button>
+            <button class="workflow-mode-btn ${workflowMode === "captain" ? "active" : ""}" data-workflow-mode="captain" type="button">队长分发</button>
+            <button id="coord-open" class="workflow-mode-btn coord-entry-btn" type="button" title="协调">协调</button>
+          </div>
+          ${workflowMode === "a2a_relay" ? `
+            <div class="workflow-hops-group">
+              <span class="workflow-label">接力上限</span>
+              <button class="workflow-hop-btn ${maxRelayHops === 1 ? "active" : ""}" data-relay-hops="1" type="button">1跳</button>
+              <button class="workflow-hop-btn ${maxRelayHops === 2 ? "active" : ""}" data-relay-hops="2" type="button">2跳</button>
+              <button class="workflow-hop-btn ${maxRelayHops === 3 ? "active" : ""}" data-relay-hops="3" type="button">3跳</button>
+            </div>
+          ` : ""}
+          ${workflowMode === "captain" ? `
+            <div class="workflow-hops-group captain-wrap">
+              <span class="workflow-label">队长</span>
+              <button id="captain-menu-btn" class="workflow-mode-btn captain-menu-btn" type="button">${escapeHtml((()=>{ const c=activeGroup.captain; if(!c) return "默认第一位成员"; const acc=state.accounts.find((a)=>a.providerId===c.providerId&&a.uuid===c.uuid); const ext=(state.externalAgents??[]).find((e)=>e.id===c.uuid); return acc?.alias??ext?.name??c.uuid.slice(0,6); })())} ▾</button>
+              ${captainMenuOpen ? `<div class="captain-menu">
+                <button class="captain-option ${!activeGroup.captain?"active":""}" data-captain-value="" type="button">默认第一位成员</button>
+                ${activeGroup.members.map((m) => {
+                  const acc = state.accounts.find((a) => a.providerId === m.providerId && a.uuid === m.uuid);
+                  const ext = (state.externalAgents ?? []).find((e) => e.id === m.uuid);
+                  const label = acc?.alias ?? ext?.name ?? m.uuid.slice(0, 6);
+                  const selected = activeGroup.captain && sameAccountKey(activeGroup.captain, m);
+                  return `<button class="captain-option ${selected?"active":""}" data-captain-value="${escapeHtml(m.providerId)}:${escapeHtml(m.uuid)}" type="button">${escapeHtml(label)}</button>`;
+                }).join("")}
+              </div>` : ""}
+            </div>
+          ` : ""}
+        </div>
+        ${coordPopupOpen ? `<div class="coord-popup-backdrop" id="coord-popup-backdrop"><div class="coord-popup" role="dialog" aria-label="协调">
+          <div class="coord-popup-head"><span class="coord-title">协调</span><button id="coord-close" type="button" title="关闭" aria-label="关闭">✕</button></div>
+          ${(()=>{ const g=coord.getGoal(activeGroup.id); const led=coord.getLedger(activeGroup.id); const mc=coord.memoryCounts(activeGroup.id); const unread=coord.unreadCount(activeGroup.id, activeGroup.messages.length); coord.watchdog(activeGroup.id);
+            const goalBtns = !g ? `<button id="coord-goal-new" type="button">新建项目</button>`
+              : g.done ? `<button id="coord-goal-new" type="button">新建项目</button><button id="coord-goal-restart" type="button">重新开始</button><button id="coord-goal-clear" type="button">结束清除</button>`
+              : `<button id="coord-accept" type="button">验收推进</button><button id="coord-rework" type="button">打回</button><button id="coord-verify" type="button">验证沉淀</button><button id="coord-goal-restart" type="button">重新开始</button><button id="coord-goal-clear" type="button">结束项目</button>`;
+            return `<div class="coord-row"><span>管理员先答：${workflowMode==="captain"?"队长模式":"并行/点名"}</span><span>未读增量 ${unread}</span><span>记忆 成员${mc.member}/群${mc.group}/团队${mc.team}</span>
+            ${g?`<span class="coord-goal">项目：${escapeHtml(g.title)} · ${g.done?"已完成 ✅":`阶段${g.current+1}/${g.stages.length} ${escapeHtml(g.stages[g.current]?.title??"")}`}</span>`:""}${goalBtns}
+            </div>${led.length?`<div class="coord-ledger">${led.map(e=>`<span>${escapeHtml(e.from)}→${escapeHtml(e.to)} ${{pending:"等待中",done:"已完成",pass:"已静默",failed:"已超时"}[e.status]}</span>`).join("")}</div>`:""}`; })()}
+        </div></div>` : ""}
+        ${groupComposerAlert ? `<div class="group-composer-alert" role="alert">${escapeHtml(groupComposerAlert)}</div>` : ""}
+        <div id="group-target-hint" class="group-composer-hint">${escapeHtml(targetHint)}</div>
+        <div class="group-input-wrap">
+          <div id="group-mention-menu" class="group-mention-menu" hidden></div>
+          <div class="group-input-row">
           <div class="group-target-wrap">
           <button id="group-target-menu-btn" class="group-target-menu-btn ${allSelected || selectedTargets.length > 0 || selectedAutoChannels.length > 0 ? "active" : ""}" type="button" aria-expanded="${groupTargetMenuOpen}" title="点击展开选择点名对象">${escapeHtml(targetMenuLabel)} ${groupTargetMenuOpen ? "▴" : "▾"}</button>
           ${groupTargetMenuOpen ? `<div class="group-target-menu">
@@ -3634,54 +3682,6 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
           </div>
           </div>` : ""}
           </div>
-          <div class="workflow-mode-group">
-            <span class="workflow-label">模式</span>
-            <button class="workflow-mode-btn ${workflowMode === "parallel" ? "active" : ""}" data-workflow-mode="parallel" type="button">并行</button>
-            <button class="workflow-mode-btn ${workflowMode === "review" ? "active" : ""}" data-workflow-mode="review" type="button">评审流</button>
-            <button class="workflow-mode-btn ${workflowMode === "a2a_relay" ? "active" : ""}" data-workflow-mode="a2a_relay" type="button">智能体接力</button>
-            <button class="workflow-mode-btn ${workflowMode === "captain" ? "active" : ""}" data-workflow-mode="captain" type="button">队长分发</button>
-            <button id="coord-open" class="workflow-mode-btn coord-entry-btn" type="button" title="协调">协调</button>
-          </div>
-          ${workflowMode === "a2a_relay" ? `
-            <div class="workflow-hops-group">
-              <span class="workflow-label">接力上限</span>
-              <button class="workflow-hop-btn ${maxRelayHops === 1 ? "active" : ""}" data-relay-hops="1" type="button">1跳</button>
-              <button class="workflow-hop-btn ${maxRelayHops === 2 ? "active" : ""}" data-relay-hops="2" type="button">2跳</button>
-              <button class="workflow-hop-btn ${maxRelayHops === 3 ? "active" : ""}" data-relay-hops="3" type="button">3跳</button>
-            </div>
-          ` : ""}
-          ${workflowMode === "captain" ? `
-            <div class="workflow-hops-group captain-wrap">
-              <span class="workflow-label">队长</span>
-              <button id="captain-menu-btn" class="workflow-mode-btn captain-menu-btn" type="button">${escapeHtml((()=>{ const c=activeGroup.captain; if(!c) return "默认第一位成员"; const acc=state.accounts.find((a)=>a.providerId===c.providerId&&a.uuid===c.uuid); const ext=(state.externalAgents??[]).find((e)=>e.id===c.uuid); return acc?.alias??ext?.name??c.uuid.slice(0,6); })())} ▾</button>
-              ${captainMenuOpen ? `<div class="captain-menu">
-                <button class="captain-option ${!activeGroup.captain?"active":""}" data-captain-value="" type="button">默认第一位成员</button>
-                ${activeGroup.members.map((m) => {
-                  const acc = state.accounts.find((a) => a.providerId === m.providerId && a.uuid === m.uuid);
-                  const ext = (state.externalAgents ?? []).find((e) => e.id === m.uuid);
-                  const label = acc?.alias ?? ext?.name ?? m.uuid.slice(0, 6);
-                  const selected = activeGroup.captain && sameAccountKey(activeGroup.captain, m);
-                  return `<button class="captain-option ${selected?"active":""}" data-captain-value="${escapeHtml(m.providerId)}:${escapeHtml(m.uuid)}" type="button">${escapeHtml(label)}</button>`;
-                }).join("")}
-              </div>` : ""}
-            </div>
-          ` : ""}
-        </div>
-        ${coordPopupOpen ? `<div class="coord-popup-backdrop" id="coord-popup-backdrop"><div class="coord-popup" role="dialog" aria-label="协调">
-          <div class="coord-popup-head"><span class="coord-title">协调</span><button id="coord-close" type="button" title="关闭" aria-label="关闭">✕</button></div>
-          ${(()=>{ const g=coord.getGoal(activeGroup.id); const led=coord.getLedger(activeGroup.id); const mc=coord.memoryCounts(activeGroup.id); const unread=coord.unreadCount(activeGroup.id, activeGroup.messages.length); coord.watchdog(activeGroup.id);
-            const goalBtns = !g ? `<button id="coord-goal-new" type="button">新建项目</button>`
-              : g.done ? `<button id="coord-goal-new" type="button">新建项目</button><button id="coord-goal-restart" type="button">重新开始</button><button id="coord-goal-clear" type="button">结束清除</button>`
-              : `<button id="coord-accept" type="button">验收推进</button><button id="coord-rework" type="button">打回</button><button id="coord-verify" type="button">验证沉淀</button><button id="coord-goal-restart" type="button">重新开始</button><button id="coord-goal-clear" type="button">结束项目</button>`;
-            return `<div class="coord-row"><span>管理员先答：${workflowMode==="captain"?"队长模式":"并行/点名"}</span><span>未读增量 ${unread}</span><span>记忆 成员${mc.member}/群${mc.group}/团队${mc.team}</span>
-            ${g?`<span class="coord-goal">项目：${escapeHtml(g.title)} · ${g.done?"已完成 ✅":`阶段${g.current+1}/${g.stages.length} ${escapeHtml(g.stages[g.current]?.title??"")}`}</span>`:""}${goalBtns}
-            </div>${led.length?`<div class="coord-ledger">${led.map(e=>`<span>${escapeHtml(e.from)}→${escapeHtml(e.to)} ${{pending:"等待中",done:"已完成",pass:"已静默",failed:"已超时"}[e.status]}</span>`).join("")}</div>`:""}`; })()}
-        </div></div>` : ""}
-        ${groupComposerAlert ? `<div class="group-composer-alert" role="alert">${escapeHtml(groupComposerAlert)}</div>` : ""}
-        <div id="group-target-hint" class="group-composer-hint">${escapeHtml(targetHint)}</div>
-        <div class="group-input-wrap">
-          <div id="group-mention-menu" class="group-mention-menu" hidden></div>
-          <div class="group-input-row">
             <textarea
               id="group-chat-input"
               class="group-chat-input"

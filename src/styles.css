@@ -4720,3 +4720,14 @@ body,
 .captain-option.active{background:linear-gradient(135deg,#2563eb,#06b6d4);color:#fff}
 .coord-entry-btn{margin-left:auto}
 #coord-close{margin-left:auto;background:transparent;border:none;color:var(--text-muted,#8b98b8);font-size:14px;padding:2px 6px;opacity:.55;box-shadow:none}
+
+/* v0.4.4 全体成员进输入框内左上角，模式行只留模式+协调不挤 */
+.group-input-row .group-target-wrap{position:absolute;left:8px;top:8px;z-index:45}
+.group-input-row .group-target-wrap .group-target-menu-btn{height:26px;min-width:0;padding:0 10px;font-size:11.5px;border-radius:999px}
+.group-input-row .group-target-wrap .group-target-menu{left:0;bottom:calc(100% + 6px);top:auto}
+.group-chat-input,.mobile-shell .group-chat-input{padding:42px 88px 44px 14px;min-height:118px}
+.mobile-shell .group-chat-input{min-height:118px}
+.group-workflow-bar{width:100%;box-sizing:border-box}
+.workflow-mode-group{flex:1 1 auto;flex-wrap:nowrap;width:100%}
+.workflow-mode-group .coord-entry-btn{margin-left:auto;flex:0 0 auto}
+.mobile-shell .workflow-mode-btn{padding:0 7px}
