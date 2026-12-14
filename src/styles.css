@@ -4770,7 +4770,7 @@ body,
 .group-send-btn,.mobile-shell .group-send-btn{bottom:17px;height:26px;min-height:26px;min-width:0;padding:0 12px;font-size:11.5px;font-weight:600;line-height:1;border-radius:999px}
 
 /* v0.4.4 点名斜箭头蓝色 */
-.group-target-menu-btn .target-arrow{color:#a5f3fc;font-size:11px}
+.group-target-menu-btn .target-arrow{color:#fbbf24;font-size:11px}
 
 /* v0.4.4 协调入口蓝色 */
 .workflow-mode-group .coord-entry-btn{background:linear-gradient(135deg,#2563eb,#06b6d4);color:#fff;border-color:transparent}
