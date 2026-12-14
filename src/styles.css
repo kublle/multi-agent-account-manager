@@ -4743,3 +4743,11 @@ body,
 
 /* v0.4.4 输入框自动伸缩：空时缩回一行，内容超出自动撑开，封顶后内部滚动 */
 .group-chat-input,.mobile-shell .group-chat-input{min-height:54px;max-height:168px;padding:14px 88px 14px 14px;resize:none;overflow-y:hidden;transition:height .15s ease}
+
+/* v0.4.4 全体成员与发送同一排：左小胶囊右发送 */
+.group-input-row{margin-top:6px}
+.group-input-row .group-target-wrap{position:absolute;left:10px;bottom:17px;top:auto;z-index:45}
+.group-input-row .group-target-wrap .group-target-menu-btn{height:26px;min-width:0;padding:0 9px;font-size:11px;border-radius:999px;background:rgba(15,23,48,.45);border:1px solid rgba(120,160,255,.28);color:rgba(203,216,255,.85);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);box-shadow:none}
+.group-input-row .group-target-wrap .group-target-menu-btn.active{background:linear-gradient(135deg,rgba(37,99,235,.72),rgba(6,182,212,.72));color:#fff;border-color:transparent}
+.group-input-row .group-target-wrap .group-target-menu{left:0;bottom:calc(100% + 6px);top:auto}
+.group-chat-input,.mobile-shell .group-chat-input{min-height:84px;max-height:196px;padding:12px 14px 50px 14px}

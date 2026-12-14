@@ -3354,13 +3354,13 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
     (activeGroup.sharedSkills ?? []).filter((s) => s.enabled).length;
   const canPinRound = Boolean(getLatestRoundCompletedReplies(state, activeGroup));
   const targetMenuLabel = allSelected
-    ? "全体成员"
+    ? "目标"
     : selectedTargets.length > 0 || selectedAutoChannels.length > 0
       ? [
           ...selectedAutoChannels.map((c) => `${c.label}·自动`),
           ...selectedTargets.map((t) => `@${resolveMemberMeta(state, t).alias}`),
         ].join(" ")
-      : "选择点名";
+      : "目标";
 
   const msgsHtml =
     activeGroup.messages.length === 0
@@ -4479,8 +4479,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   if (groupInputEl && state.activeGroupId) {
     const autoResizeGroupInput = () => {
       groupInputEl.style.height = "auto";
-      const maxH = 168;
-      const nextH = Math.min(Math.max(groupInputEl.scrollHeight, 54), maxH);
+      const maxH = 196;
+      const nextH = Math.min(Math.max(groupInputEl.scrollHeight, 84), maxH);
       groupInputEl.style.height = `${nextH}px`;
       groupInputEl.style.overflowY = groupInputEl.scrollHeight > maxH ? "auto" : "hidden";
     };
