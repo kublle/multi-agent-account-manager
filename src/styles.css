@@ -4774,3 +4774,13 @@ body,
 
 /* v0.4.4 协调入口蓝色 */
 .workflow-mode-group .coord-entry-btn{background:linear-gradient(135deg,#2563eb,#06b6d4);color:#fff;border-color:transparent}
+
+/* v0.4.4 点名字体与发送完全一致 + 协调蓝底白字（强覆盖深色模式按钮底色） */
+.group-input-row .group-target-wrap .group-target-menu-btn,
+.group-send-btn,.mobile-shell .group-send-btn{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei",sans-serif;font-size:11.5px;font-weight:600;line-height:1;letter-spacing:0}
+.group-target-menu-btn .target-arrow{font-family:inherit;font-size:11.5px;font-weight:600;line-height:1}
+.workflow-mode-group .coord-entry-btn,
+:root[data-theme="dark"] .workflow-mode-group .coord-entry-btn,
+.mobile-shell .workflow-mode-group .coord-entry-btn{background:linear-gradient(135deg,#2563eb,#06b6d4);color:#fff;border-color:transparent;font-weight:600}
+.workflow-mode-group .coord-entry-btn:hover,
+:root[data-theme="dark"] .workflow-mode-group .coord-entry-btn:hover{color:#fff;border-color:transparent}
