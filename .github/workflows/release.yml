@@ -111,6 +111,8 @@ jobs:
           workspaces: ./src-tauri -> target
       - run: npm ci
       - run: npm run tauri -- android init --ci --skip-targets-install
+      - name: Generate Android icons
+        run: npx tauri icon src-tauri/icons/icon.png
       - name: Build test APK
         env:
           ZHIQUN_UPDATE_TOKEN: ${{ secrets.ZHIQUN_UPDATE_TOKEN }}
