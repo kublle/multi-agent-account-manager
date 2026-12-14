@@ -4712,3 +4712,11 @@ body,
 .coord-popup-head .coord-title{font-size:15px;font-weight:700}
 .coord-popup button{border-radius:999px;padding:3px 11px;font-size:12px;line-height:1.5}
 .coord-popup .coord-row{gap:7px}
+
+/* v0.4.4 队长自绘弹窗跟随整体深色 + 协调入口在模式行 + 关闭弱化 */
+.captain-wrap{position:relative}
+.captain-menu{position:absolute;left:0;bottom:calc(100% + 6px);z-index:90;width:min(200px,62vw);max-height:min(42vh,260px);overflow-y:auto;padding:6px;border-radius:14px;border:1px solid var(--border-strong,rgba(120,160,255,.35));background:rgba(15,23,48,.97);box-shadow:0 14px 40px rgba(0,0,0,.5);display:flex;flex-direction:column;gap:2px}
+.captain-option{text-align:left;padding:8px 10px;border-radius:10px;border:none;background:transparent;color:var(--text-main,#e5ecff);font-size:13px}
+.captain-option.active{background:linear-gradient(135deg,#2563eb,#06b6d4);color:#fff}
+.coord-entry-btn{margin-left:auto}
+#coord-close{margin-left:auto;background:transparent;border:none;color:var(--text-muted,#8b98b8);font-size:14px;padding:2px 6px;opacity:.55;box-shadow:none}

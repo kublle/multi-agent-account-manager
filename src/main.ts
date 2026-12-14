@@ -421,6 +421,7 @@ let forceGroupScrollBottom = false;
 let groupSending = false;
 let groupComposerAlert = "";
 let coordPopupOpen = false; // 协调弹窗：点入口打开，可关闭
+let captainMenuOpen = false; // 队长选择：自绘弹窗跟随整体深色设计
 let mobileProviderMenuOpen = false;
 let lastRenderedUpdateStage: string | null = null;
 const copyingCookies = new Set<string>();
@@ -3639,6 +3640,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
             <button class="workflow-mode-btn ${workflowMode === "review" ? "active" : ""}" data-workflow-mode="review" type="button">评审流</button>
             <button class="workflow-mode-btn ${workflowMode === "a2a_relay" ? "active" : ""}" data-workflow-mode="a2a_relay" type="button">智能体接力</button>
             <button class="workflow-mode-btn ${workflowMode === "captain" ? "active" : ""}" data-workflow-mode="captain" type="button">队长分发</button>
+            <button id="coord-open" class="workflow-mode-btn coord-entry-btn" type="button" title="协调">协调</button>
           </div>
           ${workflowMode === "a2a_relay" ? `
             <div class="workflow-hops-group">
@@ -3649,24 +3651,24 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
             </div>
           ` : ""}
           ${workflowMode === "captain" ? `
-            <div class="workflow-hops-group">
+            <div class="workflow-hops-group captain-wrap">
               <span class="workflow-label">队长</span>
-              <select id="group-captain-select" class="modal-input captain-select" aria-label="选择队长">
-                <option value="">默认第一位成员</option>
+              <button id="captain-menu-btn" class="workflow-mode-btn captain-menu-btn" type="button">${escapeHtml((()=>{ const c=activeGroup.captain; if(!c) return "默认第一位成员"; const acc=state.accounts.find((a)=>a.providerId===c.providerId&&a.uuid===c.uuid); const ext=(state.externalAgents??[]).find((e)=>e.id===c.uuid); return acc?.alias??ext?.name??c.uuid.slice(0,6); })())} ▾</button>
+              ${captainMenuOpen ? `<div class="captain-menu">
+                <button class="captain-option ${!activeGroup.captain?"active":""}" data-captain-value="" type="button">默认第一位成员</button>
                 ${activeGroup.members.map((m) => {
                   const acc = state.accounts.find((a) => a.providerId === m.providerId && a.uuid === m.uuid);
                   const ext = (state.externalAgents ?? []).find((e) => e.id === m.uuid);
                   const label = acc?.alias ?? ext?.name ?? m.uuid.slice(0, 6);
-                  const selected = activeGroup.captain && sameAccountKey(activeGroup.captain, m) ? "selected" : "";
-                  return `<option value="${escapeHtml(m.providerId)}:${escapeHtml(m.uuid)}" ${selected}>${escapeHtml(label)}</option>`;
+                  const selected = activeGroup.captain && sameAccountKey(activeGroup.captain, m);
+                  return `<button class="captain-option ${selected?"active":""}" data-captain-value="${escapeHtml(m.providerId)}:${escapeHtml(m.uuid)}" type="button">${escapeHtml(label)}</button>`;
                 }).join("")}
-              </select>
+              </div>` : ""}
             </div>
           ` : ""}
         </div>
-        <div class="coord-collapsed"><button id="coord-open" type="button">协调</button></div>
         ${coordPopupOpen ? `<div class="coord-popup-backdrop" id="coord-popup-backdrop"><div class="coord-popup" role="dialog" aria-label="协调">
-          <div class="coord-popup-head"><span class="coord-title">协调</span><button id="coord-close" type="button" title="关闭">✕ 关闭</button></div>
+          <div class="coord-popup-head"><span class="coord-title">协调</span><button id="coord-close" type="button" title="关闭" aria-label="关闭">✕</button></div>
           ${(()=>{ const g=coord.getGoal(activeGroup.id); const led=coord.getLedger(activeGroup.id); const mc=coord.memoryCounts(activeGroup.id); const unread=coord.unreadCount(activeGroup.id, activeGroup.messages.length); coord.watchdog(activeGroup.id);
             const goalBtns = !g ? `<button id="coord-goal-new" type="button">新建项目</button>`
               : g.done ? `<button id="coord-goal-new" type="button">新建项目</button><button id="coord-goal-restart" type="button">重新开始</button><button id="coord-goal-clear" type="button">结束清除</button>`
@@ -4182,13 +4184,15 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
   });
 
-  document.querySelector<HTMLSelectElement>("#group-captain-select")?.addEventListener("change", async (ev) => {
-    if (!state.activeGroupId) return;
-    const value = (ev.target as HTMLSelectElement).value;
-    const captain = value
-      ? { providerId: value.split(":")[0], uuid: value.split(":").slice(1).join(":") }
-      : null;
-    await callCommand("set_group_captain", { groupId: state.activeGroupId, captain });
+  document.querySelector("#captain-menu-btn")?.addEventListener("click", () => { captainMenuOpen = !captainMenuOpen; render(); });
+  document.querySelectorAll<HTMLButtonElement>("[data-captain-value]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!state.activeGroupId) return;
+      const value = btn.dataset.captainValue ?? "";
+      captainMenuOpen = false;
+      const captain = value ? { providerId: value.split(":")[0], uuid: value.split(":").slice(1).join(":") } : null;
+      await callCommand("set_group_captain", { groupId: state.activeGroupId, captain });
+    });
   });
 
   document.querySelectorAll<HTMLButtonElement>("[data-relay-hops]").forEach((btn) => {
