@@ -4695,7 +4695,7 @@ body,
 .group-target-wrap .group-target-menu{position:absolute;left:0;bottom:calc(100% + 6px);top:auto;width:min(200px,62vw);max-width:min(200px,62vw);max-height:min(42vh,260px);padding:8px;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;touch-action:pan-y;z-index:80}
 .group-target-menu .group-target-chips.grouped{max-height:none;overflow:visible}
 
-.coord-panel{margin:6px 0;padding:8px 10px;border:1px solid rgba(120,160,255,.25);border-radius:12px;background:rgba(20,30,60,.35);font-size:12px}
-.coord-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.coord-title{font-weight:700}.coord-panel button{border-radius:999px;padding:3px 10px}
-.coord-ledger{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;opacity:.85}
+.coord-panel{margin:3px 0;padding:4px 7px;border:1px solid rgba(120,160,255,.25);border-radius:8px;background:rgba(20,30,60,.35);font-size:10.5px;line-height:1.35}
+.coord-row{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+.coord-title{font-weight:700}.coord-panel button{border-radius:999px;padding:1px 7px;font-size:10.5px;line-height:1.4}
+.coord-ledger{display:flex;flex-wrap:wrap;gap:4px;margin-top:3px;opacity:.85}
