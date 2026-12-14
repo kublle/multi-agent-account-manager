@@ -4793,3 +4793,9 @@ body,
 .group-send-btn,.mobile-shell .group-send-btn{bottom:13px}
 /* v0.4.4 输入时弹回：空70px，输入后JS弹回84px起撑开 */
 .group-chat-input,.mobile-shell .group-chat-input{max-height:196px;transition:height .15s ease}
+
+/* v0.4.4 Muse式输入框：空单行44px，点名左发送右同排，多行撑开封顶160 */
+.group-input-wrap{margin-top:4px}
+.group-chat-input,.mobile-shell .group-chat-input{min-height:44px;max-height:160px;height:44px;padding:11px 68px 11px 78px;border-radius:22px;font-size:14px;line-height:1.45}
+.group-input-row .group-target-wrap{left:8px;bottom:9px}
+.group-send-btn,.mobile-shell .group-send-btn{right:8px;bottom:9px}
