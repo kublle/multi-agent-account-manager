@@ -644,7 +644,8 @@ function renderMemberAvatarNode(
   acc: AccountRecord | undefined,
   fallbackName: string,
   extraClass = "",
-  externalKind?: ExternalAgentKind
+  externalKind?: ExternalAgentKind,
+  fallbackProviderId?: string
 ): string {
   if (externalKind) {
     const extCls = externalKind === "openai_api" ? "ext-api" : "ext-cli";
@@ -654,7 +655,7 @@ function renderMemberAvatarNode(
   if (acc?.avatarUrl) {
     return `<div class="avatar has-photo ${escapeHtml(extraClass)}"><img src="${escapeHtml(acc.avatarUrl)}" class="avatar-photo" alt="" draggable="false" /></div>`;
   }
-  const logoCfg = acc ? PROVIDER_LOGOS[canonicalProviderId(acc.providerId)] : undefined;
+  const logoCfg = PROVIDER_LOGOS[canonicalProviderId(acc?.providerId || fallbackProviderId || "")];
   if (logoCfg) {
     return `<div class="avatar has-photo platform-avatar ${escapeHtml(extraClass)}"><img src="${logoCfg.src}" class="avatar-photo" alt="" draggable="false" /></div>`;
   }
@@ -3473,7 +3474,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
             return `
               <div class="group-msg assistant">
                 <button class="group-msg-avatar-btn" type="button" title="${meta?.isExternal ? `点击编辑「${escapeHtml(senderDisplayName)}」配置` : `点击切换到「${escapeHtml(senderDisplayName)}」原生会话页`}" ${jumpAttrs}>
-                  ${renderMemberAvatarNode(state, meta?.acc, senderDisplayName, "", meta?.ext?.kind)}
+                  ${renderMemberAvatarNode(state, meta?.acc, senderDisplayName, "group-msg-avatar", meta?.ext?.kind, senderKey?.providerId)}
                 </button>
                 <div class="group-msg-col">
                   <div class="group-msg-head">

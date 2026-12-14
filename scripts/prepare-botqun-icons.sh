@@ -20,6 +20,12 @@ if [ -f icon-src/botqun-icon-1024.png.b64 ]; then
       name="$(basename "$d")"
       mkdir -p "$res/$name"
       cp -f "$d"/*.png "$res/$name/" 2>/dev/null || true
+      cp -f "$d"/*.xml "$res/$name/" 2>/dev/null || true
     done
+    # 自适应图标背景色同步（否则 gen 里还是旧白色背景）
+    if [ -d src-tauri/icons/android/values ]; then
+      mkdir -p "$res/values"
+      cp -f src-tauri/icons/android/values/*.xml "$res/values/" 2>/dev/null || true
+    fi
   done
 fi
