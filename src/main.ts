@@ -397,6 +397,7 @@ let groupScrolledToBottom = true;
 let forceGroupScrollBottom = false;
 let groupSending = false;
 let groupComposerAlert = "";
+let mobileProviderMenuOpen = false;
 let lastRenderedUpdateStage: string | null = null;
 const copyingCookies = new Set<string>();
 let downloadToast: DownloadNoticeEvent | null = null;
@@ -3674,15 +3675,17 @@ function render(): void {
     root.innerHTML = `
       <div class="mobile-shell">
         <div class="mobile-tabs">
-          <label class="mobile-provider-picker">
-            <select id="mobile-provider-select" class="mobile-provider-select" aria-label="选择 Agent 平台">
+          <div class="mobile-provider-picker">
+            <button id="mobile-provider-btn" class="mobile-provider-select" type="button" aria-label="选择 Agent 平台">${escapeHtml(topProviderOptions(snapshot).find((o) => o.id === provider.id)?.label ?? provider.name)}<span class="mobile-provider-caret">▾</span></button>
+            <select id="mobile-provider-select" hidden aria-hidden="true" tabindex="-1">
               ${topProviderOptions(snapshot)
                 .map(
                   (opt) => `<option value="${escapeHtml(opt.id)}" ${!isGroupsView && opt.id === provider.id ? "selected" : ""}>${escapeHtml(opt.label)}</option>`
                 )
                 .join("")}
             </select>
-          </label>
+            ${mobileProviderMenuOpen ? `<div class="mobile-provider-menu">${topProviderOptions(snapshot).map((opt) => `<button class="mobile-provider-item ${opt.id === provider.id ? "active" : ""}" data-mobile-provider="${escapeHtml(opt.id)}" type="button">${escapeHtml(opt.label)}</button>`).join("")}</div>` : ""}
+          </div>
           <button id="mobile-online-agents-btn" class="mobile-top-btn mobile-online-btn" type="button" aria-label="查看在线 Agent 列表"><span class="online-agent-dot" aria-hidden="true"></span>在线 ${onlineAgentEntries(snapshot).length}</button>
           <button id="mobile-api-btn" class="mobile-top-btn" type="button">API</button>
           <button id="mobile-group-tab-btn" class="mobile-top-btn ${isGroupsView ? "active" : ""}" type="button">群聊${anyGroupNeedsAuth ? "•" : ""}</button>
@@ -3827,6 +3830,18 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
   });
 
+  document.querySelector("#mobile-provider-btn")?.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    mobileProviderMenuOpen = !mobileProviderMenuOpen;
+    render(); restoreScrollPosition();
+  });
+  document.querySelectorAll<HTMLElement>("[data-mobile-provider]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      mobileProviderMenuOpen = false;
+      const sel = document.querySelector<HTMLSelectElement>("#mobile-provider-select");
+      if (sel) { sel.value = btn.dataset.mobileProvider ?? ""; sel.dispatchEvent(new Event("change", { bubbles: true })); }
+    });
+  });
   document
     .querySelector<HTMLSelectElement>("#mobile-provider-select")
     ?.addEventListener("change", async (ev) => {
