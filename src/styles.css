@@ -4784,3 +4784,12 @@ body,
 .mobile-shell .workflow-mode-group .coord-entry-btn{background:linear-gradient(135deg,#2563eb,#06b6d4);color:#fff;border-color:transparent;font-weight:600}
 .workflow-mode-group .coord-entry-btn:hover,
 :root[data-theme="dark"] .workflow-mode-group .coord-entry-btn:hover{color:#fff;border-color:transparent}
+
+/* v0.4.4 输入框再往下一点变小一点 */
+.mobile-shell .group-composer{padding:9px 10px 6px}
+.group-input-wrap{margin-top:8px}
+.group-chat-input,.mobile-shell .group-chat-input{min-height:70px;max-height:168px;padding:10px 14px 42px 14px;border-radius:16px}
+.group-input-row .group-target-wrap{bottom:13px}
+.group-send-btn,.mobile-shell .group-send-btn{bottom:13px}
+/* v0.4.4 输入时弹回：空70px，输入后JS弹回84px起撑开 */
+.group-chat-input,.mobile-shell .group-chat-input{max-height:196px;transition:height .15s ease}

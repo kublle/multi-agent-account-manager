@@ -4480,7 +4480,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     const autoResizeGroupInput = () => {
       groupInputEl.style.height = "auto";
       const maxH = 196;
-      const nextH = Math.min(Math.max(groupInputEl.scrollHeight, 84), maxH);
+      // 空时小一点靠下，开始输入弹回原高度，随内容继续撑开
+      const minH = groupInputEl.value.length > 0 ? 84 : 70;
+      const nextH = Math.min(Math.max(groupInputEl.scrollHeight, minH), maxH);
       groupInputEl.style.height = `${nextH}px`;
       groupInputEl.style.overflowY = groupInputEl.scrollHeight > maxH ? "auto" : "hidden";
     };
