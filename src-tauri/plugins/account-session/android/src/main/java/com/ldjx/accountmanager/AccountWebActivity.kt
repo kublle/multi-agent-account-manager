@@ -1968,7 +1968,8 @@ class AccountWebActivity : AppCompatActivity() {
                 allowFileAccess = false
                 allowContentAccess = false
                 mediaPlaybackRequiresUserGesture = false
-                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                // 安全加固：禁止 HTTPS 页面加载 HTTP 混合内容（实测风险：个别站点 http 子资源会被拦，需真机回归各平台登录/群聊）
+                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 val cleanUa = sanitizeAndroidUserAgent(userAgentString)
                 if (cleanUa != userAgentString) {
                     userAgentString = cleanUa

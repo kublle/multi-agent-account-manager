@@ -474,7 +474,11 @@ async fn download_to_updates_cache(
   std::fs::create_dir_all(&updates_dir).map_err(|e| format!("创建更新目录失败: {e}"))?;
 
   let dest_path = updates_dir.join(filename);
-  let expected_hex = extract_sha256_digest(expected_sha256);
+  // 安全加固：无有效 SHA-256 digest 拒绝下载安装。
+  let expected_hex = Some(
+    extract_sha256_digest(expected_sha256)
+      .ok_or_else(|| "更新源未提供 SHA-256 校验值，已拒绝安装".to_string())?,
+  );
 
   if let Some(ref want) = expected_hex {
     if dest_path.is_file() {
@@ -556,11 +560,9 @@ async fn download_to_updates_cache(
   );
 
   let actual_hex = format!("{:x}", hasher.finalize());
-  if let Some(want) = expected_hex {
-    if actual_hex != want {
-      let _ = std::fs::remove_file(&part_path);
-      return Err("更新包 SHA-256 校验失败，请重试".to_string());
-    }
+  if actual_hex != expected_hex.as_deref().unwrap_or_default() {
+    let _ = std::fs::remove_file(&part_path);
+    return Err("更新包 SHA-256 校验失败，请重试".to_string());
   }
 
   if dest_path.exists() {
@@ -861,6 +863,10 @@ pub async fn download_and_install_update(
   req: InstallUpdateRequest,
 ) -> Result<InstallUpdateOutcome, String> {
   let validated_url = validate_download_url(&req.download_url)?;
+  // 安全加固：无有效 SHA-256 digest 一律拒绝安装，不下载不打开。
+  if extract_sha256_digest(req.sha256.as_deref()).is_none() {
+    return Err("更新源未提供 SHA-256 校验值，已拒绝安装".to_string());
+  }
   let _guard = UpdateLockGuard::try_acquire()?;
   let current_version = app.package_info().version.to_string();
   let user_agent = format!("multi-agent-account-manager/{current_version}");

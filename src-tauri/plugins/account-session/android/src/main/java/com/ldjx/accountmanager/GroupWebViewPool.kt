@@ -371,7 +371,8 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                     allowFileAccess = false
                     allowContentAccess = false
                     mediaPlaybackRequiresUserGesture = false
-                    mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                    // 安全加固：禁止 HTTPS 页面加载 HTTP 混合内容（实测风险：个别站点 http 子资源会被拦，需真机回归群聊）
+                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                     // 与前台账号页一致：去掉 wv 标记，避免站点识别为内嵌 WebView 而降级/拦截
                     userAgentString = userAgentString
                         .replace("; wv)", ")")

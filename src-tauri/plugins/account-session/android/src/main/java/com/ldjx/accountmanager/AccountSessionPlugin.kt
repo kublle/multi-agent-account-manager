@@ -639,13 +639,18 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
             val updatesDir = File(activity.cacheDir, "updates").apply { mkdirs() }
             val targetFile = File(updatesDir, safeName)
             val partFile = File(updatesDir, "$safeName.part")
-            val expectedSha = args.sha256?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            // 安全加固：无有效 SHA-256 digest（64 位十六进制）一律拒绝下载安装。
+            val expectedSha = args.sha256?.trim()?.lowercase()
+                ?.removePrefix("sha256:")
+                ?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
+                ?: run {
+                    invoke.reject("更新源未提供 SHA-256 校验值，已拒绝安装")
+                    return@thread
+                }
 
             try {
-                val canReuse = targetFile.exists() && targetFile.length() > 0L && (
-                    (expectedSha != null && computeSha256Hex(targetFile) == expectedSha) ||
-                        (expectedSha == null && lastDownloadedUrl == args.url && lastDownloadedPath == targetFile.absolutePath)
-                )
+                val canReuse = targetFile.exists() && targetFile.length() > 0L &&
+                    computeSha256Hex(targetFile) == expectedSha
 
                 if (!canReuse) {
                     AccountSessionCoordinator.emitUpdateProgress(
@@ -704,7 +709,7 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                         message = "正在校验安装包完整性...",
                     )
                     val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-                    if (expectedSha != null && actualSha != expectedSha) {
+                    if (actualSha != expectedSha) {
                         partFile.delete()
                         throw IllegalStateException("安装包 SHA-256 校验失败，请重试")
                     }
