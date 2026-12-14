@@ -439,6 +439,7 @@ const updateState: {
   outcomeMessage: string | null;
   lastCheckedAt: number;
   lastFailedAt: number;
+  notifiedVersion: string;
 } = {
   checking: false,
   installing: false,
@@ -449,6 +450,7 @@ const updateState: {
   outcomeMessage: null,
   lastCheckedAt: 0,
   lastFailedAt: 0,
+  notifiedVersion: "",
 };
 
 const scrollOffsets: Record<string, number> = {};
@@ -1144,6 +1146,16 @@ async function runCheckForUpdates(silent: boolean): Promise<void> {
     }
   } finally {
     updateState.checking = false;
+    // 启动/定时静默检查发现新版：弹窗提示一次（同版本不重复弹），点更新才下载。
+    if (
+      silent &&
+      updateState.result?.hasUpdate &&
+      updateState.notifiedVersion !== updateState.result.latestVersion &&
+      modal.kind === "none"
+    ) {
+      updateState.notifiedVersion = updateState.result.latestVersion;
+      modal = { kind: "update" };
+    }
     if (!silent || updateState.result?.hasUpdate || modal.kind === "update") {
       rerenderPreservingScroll();
     }
@@ -1348,7 +1360,7 @@ function renderUpdateModal(): string {
         ${res.size ? `<span class="update-size-label">${escapeHtml(formatBytes(res.size))}</span>` : ""}
       </div>
     `
-    : `<div class="modal-desc">正在连接 GitHub Releases 检查版本信息...</div>`;
+    : `<div class="modal-desc">正在连接私有更新仓库检查版本信息...</div>`;
 
   let bodyHtml = "";
   if (updateState.checking && !res) {

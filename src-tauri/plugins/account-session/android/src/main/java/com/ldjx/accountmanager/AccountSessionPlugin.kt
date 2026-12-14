@@ -104,6 +104,7 @@ class FetchTextArgs {
     var url: String = ""
     var userAgent: String = ""
     var accept: String? = null
+    var authorization: String? = null
 }
 
 @InvokeArg
@@ -136,6 +137,7 @@ class DownloadApkArgs {
     var sha256: String? = null
     var filename: String = ""
     var userAgent: String = ""
+    var authorization: String? = null
 }
 
 @TauriPlugin
@@ -499,7 +501,7 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
         thread(name = "maam-update-fetch") {
             var conn: HttpURLConnection? = null
             try {
-                conn = openHttpConnection(args.url, args.userAgent, args.accept, 20_000)
+                conn = openHttpConnection(args.url, args.userAgent, args.accept, 20_000, args.authorization)
                 val status = conn.responseCode
                 val stream = if (status in 200..299) conn.inputStream else conn.errorStream
                 val body = if (stream != null) {
@@ -599,6 +601,31 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @Command
+    fun cleanupUpdateCache(invoke: Invoke) {
+        thread(name = "maam-update-cleanup") {
+            try {
+                val updatesDir = File(activity.cacheDir, "updates")
+                updatesDir.listFiles()
+                    ?.filter { it.isFile }
+                    ?.sortedByDescending { it.lastModified() }
+                    ?.let { files ->
+                        var kept = 0
+                        files.forEach { f ->
+                            if (f.name.endsWith(".part") || kept >= 2) {
+                                f.delete()
+                            } else {
+                                kept++
+                            }
+                        }
+                    }
+                invoke.resolve(JSObject())
+            } catch (t: Throwable) {
+                invoke.reject(t.message ?: "清理旧安装包失败")
+            }
+        }
+    }
+
+    @Command
     fun downloadAndInstallApk(invoke: Invoke) {
         val args = invoke.parseArgs(DownloadApkArgs::class.java)
         thread(name = "maam-update-apk") {
@@ -628,7 +655,7 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                         percent = 0,
                         message = "正在连接下载服务器...",
                     )
-                    conn = openHttpConnection(args.url, args.userAgent, null, 60_000)
+                    conn = openHttpConnection(args.url, args.userAgent, "application/octet-stream", 60_000, args.authorization)
                     val status = conn.responseCode
                     if (status !in 200..299) {
                         throw IllegalStateException("下载更新包失败（HTTP $status）")
@@ -695,11 +722,12 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                         partFile.delete()
                     }
 
-                    updatesDir.listFiles()?.forEach { f ->
-                        if (f.name != targetFile.name) {
-                            f.delete()
-                        }
-                    }
+                    // 只留最近 2 个安装包，其余旧包清理，不占地方。
+                    updatesDir.listFiles()
+                        ?.filter { it.isFile }
+                        ?.sortedByDescending { it.lastModified() }
+                        ?.drop(2)
+                        ?.forEach { it.delete() }
                     lastDownloadedUrl = args.url
                     lastDownloadedPath = targetFile.absolutePath
                 }
@@ -777,6 +805,7 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
         userAgent: String,
         accept: String?,
         readTimeoutMs: Int,
+        authorization: String? = null,
     ): HttpURLConnection {
         var currentUrl = URL(rawUrl)
         if (!currentUrl.protocol.equals("https", ignoreCase = true)) {
@@ -792,6 +821,11 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                 }
                 if (!accept.isNullOrEmpty()) {
                     setRequestProperty("Accept", accept)
+                }
+                // 只读令牌只发给 GitHub API，重定向到签名下载地址时自动不带，防止泄漏。
+                if (!authorization.isNullOrEmpty() && currentUrl.host.equals("api.github.com", ignoreCase = true)) {
+                    setRequestProperty("Authorization", authorization)
+                    setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
                 }
             }
             val code = conn.responseCode

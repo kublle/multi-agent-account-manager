@@ -373,6 +373,7 @@ pub async fn fetch_text(
   url: &str,
   user_agent: &str,
   accept: Option<&str>,
+  authorization: Option<&str>,
 ) -> Result<MobileFetchTextResponse, String> {
   let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
   bridge
@@ -383,6 +384,7 @@ pub async fn fetch_text(
         "url": url,
         "userAgent": user_agent,
         "accept": accept,
+        "authorization": authorization,
       }),
     )
     .await
@@ -438,6 +440,7 @@ pub async fn download_and_install_apk(
   sha256: Option<&str>,
   filename: &str,
   user_agent: &str,
+  authorization: Option<&str>,
 ) -> Result<AndroidInstallApkResponse, String> {
   let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
   bridge
@@ -449,9 +452,22 @@ pub async fn download_and_install_apk(
         "sha256": sha256,
         "filename": filename,
         "userAgent": user_agent,
+        "authorization": authorization,
       }),
     )
     .await
+    .map_err(|e| e.to_string())
+}
+
+/// 本地旧安装包清理：cache/updates 只留最近 2 个 APK，.part 残留删除。
+#[cfg(target_os = "android")]
+pub async fn cleanup_update_cache(app: &AppHandle) -> Result<(), String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  bridge
+    .0
+    .run_mobile_plugin_async::<serde_json::Value>("cleanupUpdateCache", serde_json::json!({}))
+    .await
+    .map(|_| ())
     .map_err(|e| e.to_string())
 }
 

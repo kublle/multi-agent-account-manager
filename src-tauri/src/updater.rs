@@ -1,17 +1,31 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::AppHandle;
 #[cfg(desktop)]
 use tauri::Emitter;
 use url::Url;
 
-const LATEST_MANIFEST_URL: &str =
-  "https://github.com/kublle/multi-agent-account-manager/releases/latest/download/latest.json";
-const GITHUB_LATEST_API_URL: &str =
-  "https://api.github.com/repos/kublle/multi-agent-account-manager/releases/latest";
-const RELEASES_PAGE_URL: &str =
-  "https://github.com/kublle/multi-agent-account-manager/releases";
+// 智群推送更新：专用私有更新仓库（只放 Release 安装包，不放源码）。
+// 仓库名与只读令牌均在打包时由 CI 环境注入，不写进源码/公开仓库：
+//   ZHIQUN_UPDATE_REPO  例 kublle/zhiqun-updates（默认值待主聊天确认后写死）
+//   ZHIQUN_UPDATE_TOKEN fine-grained PAT，仅该仓库 Contents: Read-only
+fn update_repo() -> &'static str {
+  match option_env!("ZHIQUN_UPDATE_REPO") {
+    Some(v) if !v.trim().is_empty() => v.trim(),
+    _ => "kublle/zhiqun-updates",
+  }
+}
+const UPDATE_TOKEN: Option<&str> = option_env!("ZHIQUN_UPDATE_TOKEN");
+
+fn update_token() -> Option<&'static str> {
+  UPDATE_TOKEN.map(str::trim).filter(|t| !t.is_empty())
+}
+fn github_latest_api_url() -> String {
+  format!("https://api.github.com/repos/{}/releases/latest", update_repo())
+}
+fn releases_page_url() -> String {
+  format!("https://github.com/{}/releases", update_repo())
+}
 
 static UPDATE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
@@ -77,30 +91,6 @@ pub struct UpdateProgressEvent {
 }
 
 #[derive(Debug, Deserialize)]
-struct LatestManifest {
-  version: String,
-  #[serde(default)]
-  notes: String,
-  #[serde(default)]
-  pub_date: Option<String>,
-  #[serde(default)]
-  release_page_url: Option<String>,
-  #[serde(default)]
-  platforms: HashMap<String, LatestPlatformAsset>,
-}
-
-#[derive(Debug, Deserialize)]
-struct LatestPlatformAsset {
-  url: String,
-  #[serde(default)]
-  sha256: Option<String>,
-  #[serde(default)]
-  filename: Option<String>,
-  #[serde(default)]
-  size: Option<u64>,
-}
-
-#[derive(Debug, Deserialize)]
 struct GithubRelease {
   tag_name: String,
   #[serde(default)]
@@ -116,6 +106,10 @@ struct GithubRelease {
 #[derive(Debug, Deserialize)]
 struct GithubAsset {
   name: String,
+  // 私有仓库资产必须走 API url + Authorization + Accept: octet-stream，
+  // browser_download_url 无鉴权会 404。
+  #[serde(default)]
+  url: String,
   browser_download_url: String,
   size: u64,
   #[serde(default)]
@@ -295,6 +289,7 @@ async fn fetch_text_with_status(
   url: &str,
   user_agent: &str,
   accept: Option<&str>,
+  authorization: Option<&str>,
 ) -> Result<(u16, String), String> {
   #[cfg(desktop)]
   {
@@ -303,6 +298,10 @@ async fn fetch_text_with_status(
     let mut req = client.get(url);
     if let Some(acc) = accept {
       req = req.header("Accept", acc);
+    }
+    if let Some(auth) = authorization {
+      req = req.header("Authorization", auth);
+      req = req.header("X-GitHub-Api-Version", "2022-11-28");
     }
     let resp = req
       .send()
@@ -321,7 +320,7 @@ async fn fetch_text_with_status(
 
   #[cfg(mobile)]
   {
-    let res = crate::platform::mobile::fetch_text(app, url, user_agent, accept).await?;
+    let res = crate::platform::mobile::fetch_text(app, url, user_agent, accept, authorization).await?;
     Ok((res.status, res.body))
   }
 }
@@ -329,41 +328,20 @@ async fn fetch_text_with_status(
 pub async fn check_for_updates(app: &AppHandle) -> Result<UpdateCheckResult, String> {
   let current_version = app.package_info().version.to_string();
   let platform_key = crate::platform::current_platform_name();
-  let user_agent = format!("multi-agent-account-manager/{current_version}");
+  let user_agent = format!("zhiqun/{current_version}");
+  // 本地旧安装包清理：只留最近 2 个，其余删除（安装后下次启动检查即清）。
+  cleanup_local_update_cache(app);
 
-  if let Ok((200..=299, body)) =
-    fetch_text_with_status(app, LATEST_MANIFEST_URL, &user_agent, Some("application/json")).await
-  {
-    if let Ok(manifest) = serde_json::from_str::<LatestManifest>(&body) {
-      let latest_version = clean_version(&manifest.version).to_string();
-      let asset = manifest.platforms.get(platform_key);
-      let has_update = is_newer_version(&current_version, &latest_version);
-      return Ok(UpdateCheckResult {
-        current_version,
-        latest_version: if latest_version.is_empty() {
-          app.package_info().version.to_string()
-        } else {
-          latest_version
-        },
-        has_update,
-        release_notes: manifest.notes,
-        pub_date: manifest.pub_date,
-        download_url: asset.map(|a| a.url.clone()),
-        sha256: asset.and_then(|a| extract_sha256_digest(a.sha256.as_deref())),
-        filename: asset.and_then(|a| a.filename.clone()),
-        size: asset.and_then(|a| a.size),
-        release_page_url: manifest
-          .release_page_url
-          .unwrap_or_else(|| RELEASES_PAGE_URL.to_string()),
-      });
-    }
-  }
-
+  let Some(token) = update_token() else {
+    return Err("更新源未配置只读令牌，无法检查私有更新仓库".to_string());
+  };
+  let auth = format!("Bearer {token}");
   let (status, body) = fetch_text_with_status(
     app,
-    GITHUB_LATEST_API_URL,
+    &github_latest_api_url(),
     &user_agent,
     Some("application/vnd.github+json"),
+    Some(&auth),
   )
   .await?;
 
@@ -372,16 +350,18 @@ pub async fn check_for_updates(app: &AppHandle) -> Result<UpdateCheckResult, Str
       current_version: current_version.clone(),
       latest_version: current_version,
       has_update: false,
-      release_notes: "当前仓库尚未发布任何 GitHub Release 版本。".to_string(),
+      release_notes: "私有更新仓库尚未发布任何版本。".to_string(),
       pub_date: None,
       download_url: None,
       sha256: None,
       filename: None,
       size: None,
-      release_page_url: RELEASES_PAGE_URL.to_string(),
+      release_page_url: releases_page_url(),
     });
   }
-
+  if status == 401 || status == 403 {
+    return Err("更新令牌无效或无权访问私有更新仓库".to_string());
+  }
   if !(200..=299).contains(&status) {
     return Err(format!("检查更新失败（GitHub API HTTP {status}）"));
   }
@@ -402,14 +382,55 @@ pub async fn check_for_updates(app: &AppHandle) -> Result<UpdateCheckResult, Str
     has_update,
     release_notes: release.body.unwrap_or_default(),
     pub_date: release.published_at,
-    download_url: asset.map(|a| a.browser_download_url.clone()),
+    download_url: asset.map(|a| {
+      if a.url.is_empty() { a.browser_download_url.clone() } else { a.url.clone() }
+    }),
     sha256: asset.and_then(|a| extract_sha256_digest(a.digest.as_deref())),
     filename: asset.map(|a| a.name.clone()),
     size: asset.map(|a| a.size),
-    release_page_url: release
-      .html_url
-      .unwrap_or_else(|| RELEASES_PAGE_URL.to_string()),
+    release_page_url: release.html_url.unwrap_or_else(releases_page_url),
   })
+}
+
+/// 本地更新缓存清理：安装包只留最近 2 个（按修改时间），.part 残留全删。
+fn cleanup_local_update_cache(app: &AppHandle) {
+  #[cfg(desktop)]
+  {
+    use tauri::Manager;
+    if let Ok(cache_root) = app.path().app_cache_dir() {
+      let dir = cache_root.join("updates");
+      if let Ok(entries) = std::fs::read_dir(&dir) {
+        let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
+          .flatten()
+          .filter_map(|e| {
+            let p = e.path();
+            let m = e.metadata().ok()?;
+            if !m.is_file() { return None; }
+            Some((m.modified().unwrap_or(std::time::UNIX_EPOCH), p))
+          })
+          .collect();
+        files.sort_by(|a, b| b.0.cmp(&a.0));
+        let mut kept = 0usize;
+        for (_, p) in files {
+          let is_part = p.extension().map(|e| e == "part").unwrap_or(false);
+          if is_part || kept >= 2 {
+            let _ = std::fs::remove_file(&p);
+          } else {
+            kept += 1;
+          }
+        }
+      }
+    }
+  }
+  #[cfg(target_os = "android")]
+  {
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+      let _ = crate::platform::mobile::cleanup_update_cache(&app_clone).await;
+    });
+  }
+  #[cfg(not(any(desktop, target_os = "android")))]
+  { let _ = app; }
 }
 
 #[cfg(desktop)]
@@ -472,8 +493,14 @@ async fn download_to_updates_cache(
   emit_progress(app, "downloading", 0, None, Some(0), "正在连接下载服务器...");
 
   let client = build_http_client(user_agent, 600)?;
-  let mut resp = client
-    .get(url)
+  let mut req = client.get(url);
+  if url.starts_with("https://api.github.com/") {
+    req = req.header("Accept", "application/octet-stream");
+    if let Some(token) = update_token() {
+      req = req.header("Authorization", format!("Bearer {token}"));
+    }
+  }
+  let mut resp = req
     .send()
     .await
     .map_err(|e| format!("下载更新包失败: {e}"))?;
@@ -544,16 +571,20 @@ async fn download_to_updates_cache(
     format!("保存更新包失败: {e}")
   })?;
 
+  // 只留最近 2 个安装包（含刚下载的），其余清理，不占地方。
   if let Ok(entries) = std::fs::read_dir(&updates_dir) {
-    for entry in entries.flatten() {
-      let p = entry.path();
-      if p != dest_path {
-        if p.is_dir() {
-          let _ = std::fs::remove_dir_all(&p);
-        } else {
-          let _ = std::fs::remove_file(&p);
-        }
-      }
+    let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
+      .flatten()
+      .filter_map(|e| {
+        let p = e.path();
+        let m = e.metadata().ok()?;
+        if !m.is_file() { return None; }
+        Some((m.modified().unwrap_or(std::time::UNIX_EPOCH), p))
+      })
+      .collect();
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, p) in files.into_iter().skip(2) {
+      let _ = std::fs::remove_file(&p);
     }
   }
 
@@ -839,12 +870,14 @@ pub async fn download_and_install_update(
   #[cfg(target_os = "android")]
   {
     let sha = extract_sha256_digest(req.sha256.as_deref());
+    let auth = update_token().map(|t| format!("Bearer {t}"));
     let res = crate::platform::mobile::download_and_install_apk(
       app,
       validated_url.as_str(),
       sha.as_deref(),
       &filename,
       &user_agent,
+      auth.as_deref(),
     )
     .await?;
     Ok(InstallUpdateOutcome {
