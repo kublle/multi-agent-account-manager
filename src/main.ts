@@ -3354,13 +3354,13 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
     (activeGroup.sharedSkills ?? []).filter((s) => s.enabled).length;
   const canPinRound = Boolean(getLatestRoundCompletedReplies(state, activeGroup));
   const targetMenuLabel = allSelected
-    ? "目标"
+    ? "点名"
     : selectedTargets.length > 0 || selectedAutoChannels.length > 0
       ? [
           ...selectedAutoChannels.map((c) => `${c.label}·自动`),
           ...selectedTargets.map((t) => `@${resolveMemberMeta(state, t).alias}`),
         ].join(" ")
-      : "目标";
+      : "点名";
 
   const msgsHtml =
     activeGroup.messages.length === 0
