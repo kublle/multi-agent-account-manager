@@ -63,7 +63,7 @@ const PLATFORM_PRESETS: Array<{ id: string; label: string; entryUrl: string }> =
   { id: "chatgpt", label: "ChatGPT", entryUrl: "https://chatgpt.com/" },
   { id: "grok", label: "Grok", entryUrl: "https://grok.com/" },
   { id: "workbuddy", label: "WorkBuddy", entryUrl: "https://www.workbuddy.cn/app" },
-  { id: "doubao", label: "豆包 Doubao", entryUrl: "https://www.doubao.com/chat/" },
+  { id: "doubao", label: "豆包", entryUrl: "https://www.doubao.com/chat/" },
   { id: "xiaodou", label: "小豆（原生）", entryUrl: "https://www.doubao.com/chat/" },
   { id: "deepseek", label: "DeepSeek", entryUrl: "https://chat.deepseek.com/" },
   { id: "deepseek-harness", label: "DeepSeek Harness（DSH）", entryUrl: "" },
@@ -261,7 +261,7 @@ const EXTERNAL_AGENT_PRESETS: Array<{
     args: "",
   },
   {
-    label: "Ollama 本地",
+    label: "本地模型",
     kind: "openai_api",
     name: "Ollama-Qwen",
     baseUrl: "http://127.0.0.1:11434/v1",
@@ -553,7 +553,7 @@ function resolveMemberMeta(
       isExternal: true,
       ext,
       alias: ext?.name ?? key.uuid.slice(0, 6),
-      providerShort: key.providerId === "api" ? "API" : "CLI",
+      providerShort: key.providerId === "api" ? "接口" : "本地",
       loggedOut: !ext,
       pageError: null,
       warm: Boolean(ext),
@@ -583,10 +583,10 @@ function resolveMemberCategory(
   key: AccountKey
 ): { id: string; label: string } {
   if (key.providerId === "api") {
-    return { id: "api", label: "OpenAI API" };
+    return { id: "api", label: "接口" };
   }
   if (key.providerId === "cli") {
-    return { id: "cli", label: "本地 CLI" };
+    return { id: "cli", label: "本地命令" };
   }
   const pInfo = state.providers.find((p) => p.id === key.providerId);
   return {
@@ -650,7 +650,7 @@ function renderMemberAvatarNode(
 ): string {
   if (externalKind) {
     const extCls = externalKind === "openai_api" ? "ext-api" : "ext-cli";
-    const badge = externalKind === "openai_api" ? "API" : "CLI";
+    const badge = externalKind === "openai_api" ? "接口" : "本地";
     return `<div class="avatar ${extCls} ${escapeHtml(extraClass)}">${badge}</div>`;
   }
   if (acc?.avatarUrl) {
@@ -693,7 +693,7 @@ function renderCategoryIcon(
   cat: { id: string; label: string }
 ): string {
   if (cat.id === "api") {
-    return `<span class="cat-ext-icon ext-api" aria-hidden="true">API</span>`;
+    return `<span class="cat-ext-icon ext-api" aria-hidden="true">接口</span>`;
   }
   if (cat.id === "cli") {
     return `<span class="cat-ext-icon ext-cli" aria-hidden="true">&gt;_</span>`;
@@ -937,9 +937,9 @@ function formatCookieExpiry(acc: AccountRecord): CookieExpiryDisplay | null {
     if (diffMs <= 0) {
       return {
         tone: "expired",
-        shortText: "Cookie 已过期",
-        detailText: `Cookie 已于 ${absStr} 过期（需重新登录或刷新）`,
-        tooltip: `Cookie 过期时间：${absStr}`,
+        shortText: "登录凭证已过期",
+        detailText: `登录凭证已于 ${absStr} 过期（需重新登录或刷新）`,
+        tooltip: `登录凭证过期时间：${absStr}`,
       };
     }
 
@@ -949,12 +949,12 @@ function formatCookieExpiry(acc: AccountRecord): CookieExpiryDisplay | null {
 
     const shortText =
       days >= 365
-        ? `Cookie 约 ${(days / 365).toFixed(1).replace(/\.0$/, "")} 年`
+        ? `登录凭证约 ${(days / 365).toFixed(1).replace(/\.0$/, "")} 年`
         : days >= 1
-          ? `Cookie 剩 ${days} 天`
+          ? `登录凭证剩 ${days} 天`
           : hours >= 1
-            ? `Cookie 剩 ${hours} 小时`
-            : `Cookie 剩 ${mins} 分钟`;
+            ? `登录凭证剩 ${hours} 小时`
+            : `登录凭证剩 ${mins} 分钟`;
 
     const fullRem =
       days >= 1 && hours > 0
@@ -975,8 +975,8 @@ function formatCookieExpiry(acc: AccountRecord): CookieExpiryDisplay | null {
     return {
       tone,
       shortText,
-      detailText: `Cookie 有效期至 ${absStr}（剩余 ${fullRem}）`,
-      tooltip: `Cookie 有效期至 ${absStr}`,
+      detailText: `登录凭证有效期至 ${absStr}（剩余 ${fullRem}）`,
+      tooltip: `登录凭证有效期至 ${absStr}`,
     };
   }
 
@@ -984,8 +984,8 @@ function formatCookieExpiry(acc: AccountRecord): CookieExpiryDisplay | null {
     return {
       tone: "session",
       shortText: "仅本次会话有效",
-      detailText: "会话级 Cookie（关闭应用后可能需重新登录）",
-      tooltip: "浏览器会话级 Cookie，未设置固定过期时间",
+      detailText: "会话级登录凭证（关闭应用后可能需重新登录）",
+      tooltip: "浏览器会话级登录凭证，未设置固定过期时间",
     };
   }
 
@@ -1441,7 +1441,7 @@ function renderUpdateModal(): string {
           : updateState.outcomeStatus === "needs_permission"
             ? "已授权，继续安装"
             : snapshot?.platform === "ios"
-              ? "前往下载 IPA"
+              ? "前往下载安装包"
               : "立即下载并更新"
       }</button>`
     : `<button id="update-recheck-btn" class="btn primary" type="button" ${disablePrimary ? "disabled" : ""}>${
@@ -1481,16 +1481,16 @@ function formatGroupPickerHint(
 ): string {
   if (eligibleCount === 0 && !hasPickerContent) {
     return isMobile
-      ? "暂无可用成员，请先添加 API 成员（移动端群聊暂仅 API 成员可自动回复）。"
-      : "暂无可用成员，请先登录网页账号或添加 API / CLI 成员。";
+      ? "暂无可用成员，请先添加 接口成员（移动端群聊暂仅 接口成员可自动回复）。"
+      : "暂无可用成员，请先登录网页账号或添加 接口 / 本地命令成员。";
   }
   if (ineligibleCount > 0) {
     // 成员绝不因无额度/额度未识别/登录态异常被清出群聊，这里过滤的只是平台配置不可用的账号。
     return `有 ${ineligibleCount} 个账号平台配置不可用，暂不能加入（已选 ${selectedCount}/30）。`;
   }
   return isMobile
-    ? `移动端群聊网页账号与 API 成员均可自动回复，CLI 成员将被跳过（已选 ${selectedCount}/30）。`
-    : `支持网页账号与 API / CLI 混合协同（已选 ${selectedCount}/30）。`;
+    ? `移动端群聊网页账号与 接口成员均可自动回复，本地命令成员将被跳过（已选 ${selectedCount}/30）。`
+    : `支持网页账号与 接口 / 本地命令混合协同（已选 ${selectedCount}/30）。`;
 }
 
 function onlineAgentEntries(state: ManagerSnapshot): Array<{ name: string; platform: string; status: string; providerId?: string; uuid?: string; externalId?: string }> {
@@ -1508,7 +1508,7 @@ function onlineAgentEntries(state: ManagerSnapshot): Array<{ name: string; platf
     .filter((e) => e.kind === "openai_api" ? Boolean(e.baseUrl && e.apiKey && e.model) : Boolean(e.command))
     .map((e) => ({
     name: e.name,
-    platform: e.kind === "openai_api" ? "API Agent" : "CLI Agent",
+    platform: e.kind === "openai_api" ? "接口智能体" : "本地智能体",
     status: "已配置",
     externalId: e.id,
   }));
@@ -1521,16 +1521,16 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
   if (modal.kind === "online-agents") {
     const entries = onlineAgentEntries(state);
     return `
-      <div class="${modalOverlayClass()}" role="dialog" aria-modal="true" aria-label="在线 Agent 列表">
+      <div class="${modalOverlayClass()}" role="dialog" aria-modal="true" aria-label="在线智能体列表">
         <div class="modal-card online-agents-card">
-          <div class="modal-title">在线 Agent（${entries.length}）</div>
+          <div class="modal-title">在线智能体（${entries.length}）</div>
           <div class="online-agent-list">
             ${entries.length ? entries.map((e) => `
               <button class="online-agent-row online-agent-enter" type="button" ${e.providerId && e.uuid ? `data-online-provider="${escapeHtml(e.providerId)}" data-online-uuid="${escapeHtml(e.uuid)}"` : `data-online-external="${escapeHtml(e.externalId ?? "")}"`} aria-label="进入 ${escapeHtml(e.name)}">
                 <span class="online-agent-dot" aria-hidden="true"></span>
                 <span class="online-agent-main"><strong>${escapeHtml(e.name)}</strong><small>${escapeHtml(e.platform)} · 点击进入</small></span>
                 <span class="online-agent-status">${escapeHtml(e.status)} ›</span>
-              </button>`).join("") : `<div class="modal-hint">当前没有在线账号，请先添加并登录 Agent。</div>`}
+              </button>`).join("") : `<div class="modal-hint">当前没有在线账号，请先添加并登录智能体。</div>`}
           </div>
           <div class="modal-footer"><button id="modal-cancel-btn" class="btn primary" type="button">关闭</button></div>
         </div>
@@ -1980,7 +1980,7 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
     const proxyTesting = Boolean(modal.proxyTesting);
     const supportsProxy = supportsAccountProxy(platform);
     const addPlatformLabel = PLATFORM_PRESETS.find((preset) => preset.id === (modal.kind === "add" ? (modal.platformChoice ?? modal.providerId) : ""))?.label;
-    const title = creating ? `添加 ${addPlatformLabel ?? "Agent"} 账号` : "账号设置";
+    const title = creating ? `添加 ${addPlatformLabel ?? "智能体"} 账号` : "账号设置";
     const aliasPlaceholder = creating
       ? "备注名称（留空则自动获取登录邮箱）"
       : "备注名称（留空保留原备注）";
@@ -2011,8 +2011,8 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
             ${needsUrlForm ? `
               ${isDshChoice ? `<div class="modal-hint">DeepSeek Harness（DSH）没有官方托管入口：先在电脑上跑 dsh web，再用隧道（如 Cloudflare Tunnel / frp）把本地服务映射成 https 地址填到这里；不要把 dsh web 直接裸奔公网。</div>` : ""}
               <label class="modal-desc" for="modal-custom-name-input">平台名称</label>
-              <input id="modal-custom-name-input" class="modal-input" maxlength="40" placeholder="例如 DeepSeek Harness（DSH）/ 我的 Agent" value="${escapeHtml(addModal?.customNameDraft ?? "")}" ${saving ? "disabled" : ""} />
-              <label class="modal-desc" for="modal-custom-url-input">Agent 网址（https）</label>
+              <input id="modal-custom-name-input" class="modal-input" maxlength="40" placeholder="例如：我的智能体" value="${escapeHtml(addModal?.customNameDraft ?? "")}" ${saving ? "disabled" : ""} />
+              <label class="modal-desc" for="modal-custom-url-input">智能体网址</label>
               <input id="modal-custom-url-input" class="modal-input" maxlength="512" placeholder="https://example.com/chat" value="${escapeHtml(addModal?.customUrlDraft ?? "")}" autocomplete="off" spellcheck="false" ${saving ? "disabled" : ""} />
             ` : ""}
             <div class="modal-hint">同一平台可添加多个账号，隔离登录，都能进群聊；账号名可随时重命名。</div>
@@ -2035,17 +2035,17 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
                 `<button class="preset-chip" data-timezone-preset="${escapeHtml(p.value)}" type="button" ${saving ? "disabled" : ""}>${escapeHtml(p.label)}</button>`
             ).join("")}
           </div>
-          <div class="modal-hint">${platform === "windows" ? "通过 WebView2 原生接口按账号独立生效，留空则使用系统时区。" : "文档加载前注入该账号独立页面，支持夏令时，留空则使用系统时区。"}</div>
+          <div class="modal-hint">${platform === "windows" ? "通过网页内核原生接口按账号独立生效，留空则使用系统时区。" : "文档加载前注入该账号独立页面，支持夏令时，留空则使用系统时区。"}</div>
           ${cookieInfo ? `<div class="cookie-detail-box ${cookieInfo.tone}" title="${escapeHtml(cookieInfo.tooltip)}"><span class="cookie-expiry-dot"></span><span>${escapeHtml(cookieInfo.detailText)}</span></div>` : ""}
           <div class="cookie-import-section">
-            <label class="modal-desc" for="modal-cookie-import-input">${creating ? "导入 Cookie（可选，支持从 Chrome 等浏览器登录后粘贴）" : "导入 Cookie（支持从 Chrome 等浏览器登录后粘贴）"}</label>
+            <label class="modal-desc" for="modal-cookie-import-input">${creating ? "导入登录凭证（可选，支持从浏览器登录后粘贴）" : "导入登录凭证（支持从浏览器登录后粘贴）"}</label>
             <textarea id="modal-cookie-import-input" class="modal-textarea compact-cookie-textarea" rows="3" placeholder="粘贴 Cookie 请求头（a=1; b=2）、Netscape cookies.txt 或浏览器导出的 JSON 数组..." ${saving ? "disabled" : ""}>${escapeHtml(modal.cookieDraft ?? "")}</textarea>
             ${creating ? `
               <div class="modal-hint">留空则创建后手动登录；粘贴 Cookie 后点击「创建并打开」将直接导入并登录。</div>
             ` : `
               <div class="cookie-import-actions">
                 <span class="modal-hint">适用于 Google OAuth 无法在内置窗口直接登录的场景；导入后自动刷新当前账号。</span>
-                <button id="modal-import-cookie-btn" class="btn mini-test-btn" type="button" ${saving || modal.cookieImporting ? "disabled" : ""}>${modal.cookieImporting ? "导入中..." : "导入 Cookie"}</button>
+                <button id="modal-import-cookie-btn" class="btn mini-test-btn" type="button" ${saving || modal.cookieImporting ? "disabled" : ""}>${modal.cookieImporting ? "导入中..." : "导入登录凭证"}</button>
               </div>
             `}
           </div>
@@ -2064,7 +2064,7 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
     const editing = Boolean(gModal.group);
     const saving = Boolean(gModal.saving);
     const isMobile = isMobilePlatform(platform);
-    // 移动端隐藏本地 CLI 入口；已选中的 CLI 成员保留在 selectedMembers 中不丢失
+    // 移动端隐藏本地命令 入口；已选中的 本地命令成员保留在 selectedMembers 中不丢失
     const extAgents = (state.externalAgents ?? []).filter(
       (e) => !isMobile || e.kind !== "local_cli"
     );
@@ -2122,10 +2122,10 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
       .join("");
 
     const extKindGroups: Array<{ kind: ExternalAgentKind; title: string; pid: "api" | "cli" }> = [
-      { kind: "openai_api", title: "OpenAI API", pid: "api" },
+      { kind: "openai_api", title: "接口", pid: "api" },
       ...(isMobile
         ? []
-        : [{ kind: "local_cli", title: "本地 CLI", pid: "cli" } as const]),
+        : [{ kind: "local_cli", title: "本地命令", pid: "cli" } as const]),
     ];
     const externalGroupHtml = extKindGroups
       .map(({ kind, title, pid }) => {
@@ -2219,11 +2219,11 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
           <div class="modal-title">${editing ? `编辑「${escapeHtml(gModal.group!.name)}」` : "创建群聊"}</div>
           <input id="modal-group-name-input" class="modal-input" maxlength="32" placeholder="群聊名称（如：产品头脑风暴）" aria-label="群聊名称" value="${escapeHtml(gModal.nameDraft)}" ${saving ? "disabled" : ""} />
           <div class="group-picker-head-row">
-            <div class="modal-desc">${isMobile ? "选择参与群聊的成员（移动端暂仅 API 成员可自动回复）" : "选择参与群聊的网页账号或 API / CLI 成员"}</div>
-            <button id="open-external-agents-from-group-btn" class="mini-btn primary-text" type="button" ${saving ? "disabled" : ""}>${isMobile ? "+ 管理 API" : "+ 管理 API/CLI"}</button>
+            <div class="modal-desc">${isMobile ? "选择参与群聊的成员（移动端暂仅 接口成员可自动回复）" : "选择参与群聊的网页账号或 接口 / 本地命令成员"}</div>
+            <button id="open-external-agents-from-group-btn" class="mini-btn primary-text" type="button" ${saving ? "disabled" : ""}>${isMobile ? "+ 管理 API" : "+ 管理接口/本地命令"}</button>
           </div>
           <div class="group-member-picker">
-            ${pickerContent || `<div class="group-picker-empty">${isMobile ? "当前没有可用成员，可点击右上角添加 API 成员" : "当前没有可用成员，可登录网页或点击右上角添加 API / CLI"}</div>`}
+            ${pickerContent || `<div class="group-picker-empty">${isMobile ? "当前没有可用成员，可点击右上角添加 接口成员" : "当前没有可用成员，可登录网页或点击右上角添加 API / CLI"}</div>`}
           </div>
           <div id="modal-group-hint" class="modal-hint">${escapeHtml(hintText)}</div>
           ${gModal.error ? `<div id="modal-error-box" class="update-error-box" role="alert">${escapeHtml(gModal.error)}</div>` : ""}
@@ -2244,13 +2244,13 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
     let tabBody = "";
     if (kModal.tab === "context") {
       tabBody = `
-        <div class="modal-desc">所有被 @ 唤醒的成员在首次进入或配置变更后自动增量同步此上下文，API / CLI 成员每轮自动携带。</div>
+        <div class="modal-desc">所有被 @ 唤醒的成员在首次进入或配置变更后自动增量同步此上下文，接口 / 本地命令成员每轮自动携带。</div>
         <textarea
           id="modal-group-context-input"
           class="modal-textarea"
           rows="8"
           maxlength="8000"
-          placeholder="例如：项目采用 Tauri + Rust + TypeScript；核心约束是低内存；当前正在排查…"
+          placeholder="例如：项目核心约束是低内存；当前正在排查…"
           ${saving ? "disabled" : ""}
         >${escapeHtml(kModal.contextDraft)}</textarea>
         <div class="modal-hint"><span id="modal-group-context-count">${kModal.contextDraft.length}</span>/8000 字符 · 也可点消息「沉淀上下文」或顶部「沉淀本轮结论」</div>
@@ -2410,7 +2410,7 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
     const eModal = modal;
     const saving = Boolean(eModal.saving);
     const isMobile = isMobilePlatform(platform);
-    // 移动端隐藏本地 CLI 入口（预设保留原下标，绑定按下标取预设）
+    // 移动端隐藏本地命令 入口（预设保留原下标，绑定按下标取预设）
     const agents = (state.externalAgents ?? []).filter(
       (e) => !isMobile || e.kind !== "local_cli"
     );
@@ -2423,7 +2423,7 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
       .join("");
     const listHtml =
       agents.length === 0
-        ? `<div class="group-picker-empty">${isMobile ? "暂未配置 API 成员，可点击下方预设或手动添加。" : "暂未配置 API 或本地 CLI 成员，可点击下方预设或手动添加。"}</div>`
+        ? `<div class="group-picker-empty">${isMobile ? "暂未配置 接口成员，可点击下方预设或手动添加。" : "暂未配置 API 或本地命令成员，可点击下方预设或手动添加。"}</div>`
         : agents
             .map((ext) => {
               const desc =
@@ -2464,8 +2464,8 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
     return `
       <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
         <div class="modal-card group-knowledge-modal-card">
-          <div class="modal-title">${isMobile ? "API 直连成员" : "API / 本地 CLI 混合成员"}</div>
-          <div class="modal-desc">${isMobile ? "配置直连 OpenAI 兼容接口，加入群聊后可在移动端自动回复。本地 CLI 成员请在桌面端管理。" : "配置直连 OpenAI 兼容接口或本地 CLI（如 Claude Code / Codex），与网页端账号混编入同一个群聊。"}</div>
+          <div class="modal-title">${isMobile ? "接口直连成员" : "接口 / 本地命令混合成员"}</div>
+          <div class="modal-desc">${isMobile ? "配置直连 通用兼容接口，加入群聊后可在移动端自动回复。本地命令成员请在桌面端管理。" : "配置直连通用兼容接口或本地命令，与网页端账号混编入同一个群聊。"}</div>
           <div class="ext-agent-list">${listHtml}</div>
           <div class="skill-presets-row">
             <span class="skill-presets-label">快速填充：</span>
@@ -2476,8 +2476,8 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
               <span class="skill-editor-title">${eModal.editingId ? "编辑成员" : "新增直连成员"}</span>
               ${isMobile ? "" : `
               <div class="ext-kind-switch">
-                <button class="mini-btn ${eModal.formKind === "openai_api" ? "primary-text" : ""}" data-ext-kind="openai_api" type="button" ${saving ? "disabled" : ""}>OpenAI API</button>
-                <button class="mini-btn ${eModal.formKind === "local_cli" ? "primary-text" : ""}" data-ext-kind="local_cli" type="button" ${saving ? "disabled" : ""}>本地 CLI</button>
+                <button class="mini-btn ${eModal.formKind === "openai_api" ? "primary-text" : ""}" data-ext-kind="openai_api" type="button" ${saving ? "disabled" : ""}>接口</button>
+                <button class="mini-btn ${eModal.formKind === "local_cli" ? "primary-text" : ""}" data-ext-kind="local_cli" type="button" ${saving ? "disabled" : ""}>本地命令</button>
               </div>`}
             </div>
             <input id="ext-agent-name-input" class="modal-input" maxlength="40" placeholder="群聊显示名称（如：Claude-Code / DeepSeek）" value="${escapeHtml(eModal.nameDraft)}" ${saving ? "disabled" : ""} />
@@ -2782,7 +2782,7 @@ function renderMiddleContent(state: ManagerSnapshot, provider: ProviderInfo): st
                   <button class="action-icon-btn ${switching ? "spinning" : ""}" data-reload-uuid="${escapeHtml(acc.uuid)}" title="强制刷新页面" type="button" ${switching ? "disabled" : ""}>${ICON_REFRESH}</button>
                 ` : ""}
                 ${supportsCookieCopy ? `
-                  <button class="action-icon-btn copy-cookie-btn" data-copy-cookie-uuid="${escapeHtml(acc.uuid)}" data-copy-label="复制 Cookie" aria-label="复制 Cookie" type="button">
+                  <button class="action-icon-btn copy-cookie-btn" data-copy-cookie-uuid="${escapeHtml(acc.uuid)}" data-copy-label="复制登录凭证" aria-label="复制登录凭证" type="button">
                     <span class="copy-cookie-icon" aria-hidden="true"></span>
                   </button>
                 ` : ""}
@@ -2933,7 +2933,7 @@ async function openGroupKnowledgeModal(
 
 async function openExternalAgentsModal(editAgent?: ExternalAgentRecord): Promise<void> {
   const isMobile = isMobilePlatform(snapshot?.platform);
-  // 移动端不编辑本地 CLI 成员，避免把 CLI 成员误改写成 API 成员
+  // 移动端不编辑本地命令成员，避免把 本地命令成员误改写成 接口成员
   if (isMobile && editAgent?.kind === "local_cli") return;
   await setModal({
     kind: "external-agents",
@@ -3078,7 +3078,7 @@ function formatComposerHintText(
     workflowMode === "review"
       ? " · 评审流（初稿 → 评审 → 定稿）"
       : workflowMode === "a2a_relay"
-        ? ` · A2A接力（最多 ${maxRelayHops} 跳）`
+        ? ` · 智能体接力（最多 ${maxRelayHops} 跳）`
         : "";
   if (inline.hasMention) {
     if (inline.isAll) {
@@ -3143,7 +3143,7 @@ function renderGroupMiddleContent(state: ManagerSnapshot, provider: ProviderInfo
         <div class="empty-list">
           <div class="empty-icon-circle">${ICON_GROUP}</div>
           <div>暂无群聊</div>
-          <div>${isMobile ? "点击右上角「+ 创建群聊」，添加 API 成员即可在移动端群聊（网页账号 / CLI 成员暂不可自动回复）" : "点击右上角「+ 创建群聊」，可混编网页账号与 API / CLI 成员协同对话"}</div>
+          <div>${isMobile ? "点击右上角「+ 创建群聊」，添加 接口成员即可在移动端群聊（网页账号 / 本地命令成员暂不可自动回复）" : "点击右上角「+ 创建群聊」，可混编网页账号与 接口 / 本地命令成员协同对话"}</div>
         </div>
       `
       : state.groupChats
@@ -3212,7 +3212,7 @@ function renderGroupMiddleContent(state: ManagerSnapshot, provider: ProviderInfo
         ${state.groupChats.length > 0 ? `<span class="count-badge">${state.groupChats.length}</span>` : ""}
       </div>
       <div class="header-actions">
-        <button id="manage-external-agents-btn" class="icon-btn ext-header-btn" type="button" title="${isMobile ? "管理直连 OpenAI API 成员" : "管理直连 OpenAI API 与本地 CLI 成员"}">${isMobile ? "API" : "API/CLI"}${extCount > 0 ? ` (${extCount})` : ""}</button>
+        <button id="manage-external-agents-btn" class="icon-btn ext-header-btn" type="button" title="${isMobile ? "管理直连接口成员" : "管理直连接口与本地命令成员"}">${isMobile ? "接口" : "接口/本地"}${extCount > 0 ? ` (${extCount})` : ""}</button>
         <button id="create-group-btn" class="icon-btn primary" type="button">+ 创建群聊</button>
       </div>
     </div>
@@ -3258,7 +3258,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
         <div class="stage-card">
           <div class="stage-logo-tile group-stage-icon">${ICON_GROUP}</div>
           <div class="placeholder-title">创建你的跨服务 AI 群聊</div>
-          <div class="placeholder-desc">${isMobile ? "移动端群聊暂支持 OpenAI API 成员自动回复，内置并行、评审流与 A2A 接力；网页账号 / 本地 CLI 成员将被跳过。" : "支持 Muse / Hark 网页账号与 OpenAI API / 本地 CLI 混编入群，内置并行、评审流、A2A 接力与独立会话绑定。"}</div>
+          <div class="placeholder-desc">${isMobile ? "移动端群聊暂支持 OpenAI 接口成员自动回复，内置并行、评审流与 智能体接力；网页账号 / 本地命令成员将被跳过。" : "支持 Muse / Hark 网页账号与 接口 / 本地命令 混编入群，内置并行、评审流、智能体接力与独立会话绑定。"}</div>
           <div class="stage-card-actions">
             <button id="stage-create-group-btn" class="btn primary" type="button">+ 创建群聊</button>
           </div>
@@ -3365,7 +3365,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
       ? `
         <div class="group-empty-chat">
           <div class="group-empty-title">群聊已就绪</div>
-          <div class="group-empty-desc">${isMobile ? "可在下方切换「并行」「评审流」或「A2A 接力」协作模式；输入 @ 可模糊点名。移动端暂仅 API 成员可自动回复。" : "可在下方切换「并行」「评审流」或「A2A 接力」协作模式；输入 @ 可模糊点名，网页成员将自动绑定独立专属会话。"}</div>
+          <div class="group-empty-desc">${isMobile ? "可在下方切换「并行」「评审流」或「智能体接力」协作模式；输入 @ 可模糊点名。移动端暂仅 接口成员可自动回复。" : "可在下方切换「并行」「评审流」或「智能体接力」协作模式；输入 @ 可模糊点名，网页成员将自动绑定独立专属会话。"}</div>
         </div>
       `
       : activeGroup.messages.filter((m)=>!(m.role==="assistant"&&coord.isPass(m.content)))
@@ -3522,7 +3522,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
                           : `data-jump-provider="${escapeHtml(m.key.providerId)}" data-jump-uuid="${escapeHtml(m.key.uuid)}"`;
                         const chipTitle = m.isExternal
                           ? isMobile && m.ext?.kind === "local_cli"
-                            ? `「${escapeHtml(m.alias)}」是本地 CLI 成员，移动端暂不可用`
+                            ? `「${escapeHtml(m.alias)}」是本地命令成员，移动端暂不可用`
                             : `点击编辑「${escapeHtml(m.alias)}」直连配置`
                           : m.hasBinding
                             ? `已绑定群专属会话 · 点击进入「${escapeHtml(m.alias)}」(${escapeHtml(cat.label)}) 页面`
@@ -3636,7 +3636,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
             <span class="workflow-label">模式</span>
             <button class="workflow-mode-btn ${workflowMode === "parallel" ? "active" : ""}" data-workflow-mode="parallel" type="button">并行</button>
             <button class="workflow-mode-btn ${workflowMode === "review" ? "active" : ""}" data-workflow-mode="review" type="button">评审流</button>
-            <button class="workflow-mode-btn ${workflowMode === "a2a_relay" ? "active" : ""}" data-workflow-mode="a2a_relay" type="button">A2A接力</button>
+            <button class="workflow-mode-btn ${workflowMode === "a2a_relay" ? "active" : ""}" data-workflow-mode="a2a_relay" type="button">智能体接力</button>
             <button class="workflow-mode-btn ${workflowMode === "captain" ? "active" : ""}" data-workflow-mode="captain" type="button">队长分发</button>
           </div>
           ${workflowMode === "a2a_relay" ? `
@@ -3665,13 +3665,13 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
         </div>
         ${coord.isPanelOpen(activeGroup.id) ? `<div class="coord-panel">
           ${(()=>{ const g=coord.getGoal(activeGroup.id); const led=coord.getLedger(activeGroup.id); const mc=coord.memoryCounts(activeGroup.id); const unread=coord.unreadCount(activeGroup.id, activeGroup.messages.length); coord.watchdog(activeGroup.id);
-            const goalBtns = !g ? `<button id="coord-goal-new" type="button">新建Goal</button>`
-              : g.done ? `<button id="coord-goal-new" type="button">新建Goal</button><button id="coord-goal-restart" type="button">重新开始</button><button id="coord-goal-clear" type="button">结束清除</button>`
-              : `<button id="coord-accept" type="button">验收推进</button><button id="coord-rework" type="button">打回</button><button id="coord-verify" type="button">验证沉淀</button><button id="coord-goal-restart" type="button">重新开始</button><button id="coord-goal-clear" type="button">结束Goal</button>`;
+            const goalBtns = !g ? `<button id="coord-goal-new" type="button">新建项目</button>`
+              : g.done ? `<button id="coord-goal-new" type="button">新建项目</button><button id="coord-goal-restart" type="button">重新开始</button><button id="coord-goal-clear" type="button">结束清除</button>`
+              : `<button id="coord-accept" type="button">验收推进</button><button id="coord-rework" type="button">打回</button><button id="coord-verify" type="button">验证沉淀</button><button id="coord-goal-restart" type="button">重新开始</button><button id="coord-goal-clear" type="button">结束项目</button>`;
             return `<div class="coord-row"><span class="coord-title">协调</span><span>管理员先答：${workflowMode==="captain"?"队长模式":"并行/点名"}</span><span>未读增量 ${unread}</span><span>记忆 成员${mc.member}/群${mc.group}/团队${mc.team}</span>
-            ${g?`<span class="coord-goal">Goal：${escapeHtml(g.title)} · ${g.done?"已完成 ✅":`阶段${g.current+1}/${g.stages.length} ${escapeHtml(g.stages[g.current]?.title??"")}`}</span>`:""}${goalBtns}
+            ${g?`<span class="coord-goal">项目：${escapeHtml(g.title)} · ${g.done?"已完成 ✅":`阶段${g.current+1}/${g.stages.length} ${escapeHtml(g.stages[g.current]?.title??"")}`}</span>`:""}${goalBtns}
             <button id="coord-close" type="button" title="收起协调面板">收起 ▾</button>
-            </div>${led.length?`<div class="coord-ledger">${led.map(e=>`<span>${escapeHtml(e.from)}→${escapeHtml(e.to)} ${e.status}</span>`).join("")}</div>`:""}`; })()}
+            </div>${led.length?`<div class="coord-ledger">${led.map(e=>`<span>${escapeHtml(e.from)}→${escapeHtml(e.to)} ${{pending:"等待中",done:"已完成",pass:"已静默",failed:"已超时"}[e.status]}</span>`).join("")}</div>`:""}`; })()}
         </div>` : `<div class="coord-collapsed"><button id="coord-open" type="button">协调 ▸</button></div>`}
         ${groupComposerAlert ? `<div class="group-composer-alert" role="alert">${escapeHtml(groupComposerAlert)}</div>` : ""}
         <div id="group-target-hint" class="group-composer-hint">${escapeHtml(targetHint)}</div>
@@ -3683,7 +3683,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
               class="group-chat-input"
               rows="4"
               maxlength="4000"
-              placeholder="喊谁谁回：@所有人全体响应，@名字只有他响应（Enter 发送）"
+              placeholder="喊谁谁回：@所有人全体响应，@名字只有他响应（回车发送）"
             >${escapeHtml(draftVal)}</textarea>
             <button id="group-send-btn" class="btn primary group-send-btn" type="button" ${groupSending ? "disabled" : ""}>${groupSending ? "发送中…" : "发送"}</button>
           </div>
@@ -3743,7 +3743,7 @@ function render(): void {
       <div class="mobile-shell">
         <div class="mobile-tabs">
           <div class="mobile-provider-picker">
-            <button id="mobile-provider-btn" class="mobile-provider-select" type="button" aria-label="选择 Agent 平台" aria-haspopup="listbox" aria-expanded="${mobileProviderMenuOpen}">${escapeHtml(topProviderOptions(snapshot).find((o) => o.id === provider.id)?.label ?? provider.name)}<span class="mobile-provider-caret">▾</span></button>
+            <button id="mobile-provider-btn" class="mobile-provider-select" type="button" aria-label="选择智能体平台" aria-haspopup="listbox" aria-expanded="${mobileProviderMenuOpen}">${escapeHtml(topProviderOptions(snapshot).find((o) => o.id === provider.id)?.label ?? provider.name)}<span class="mobile-provider-caret">▾</span></button>
             <select id="mobile-provider-select" hidden aria-hidden="true" tabindex="-1">
               ${topProviderOptions(snapshot)
                 .map(
@@ -3753,10 +3753,10 @@ function render(): void {
             </select>
             ${mobileProviderMenuOpen ? `<div class="mobile-provider-backdrop" data-close-provider-menu="1"></div><div class="mobile-provider-menu" role="listbox">${topProviderOptions(snapshot).map((opt) => `<button class="mobile-provider-item ${opt.id === provider.id ? "active" : ""}" data-mobile-provider="${escapeHtml(opt.id)}" type="button">${escapeHtml(opt.label)}</button>`).join("")}</div>` : ""}
           </div>
-          <button id="mobile-online-agents-btn" class="mobile-top-btn mobile-online-btn" type="button" aria-label="查看在线 Agent 列表"><span class="online-agent-dot" aria-hidden="true"></span>全体在线 ${onlineAgentEntries(snapshot).length}</button>
+          <button id="mobile-online-agents-btn" class="mobile-top-btn mobile-online-btn" type="button" aria-label="查看在线智能体列表"><span class="online-agent-dot" aria-hidden="true"></span>全体在线 ${onlineAgentEntries(snapshot).length}</button>
           <div class="mobile-tabs-right">
             <button id="check-update-btn" class="mobile-top-btn mobile-update-btn update-trigger-btn ${updateState.result?.hasUpdate ? "has-update" : ""}" type="button" title="${updateState.result?.hasUpdate ? `发现新版本 v${escapeHtml(updateState.result.latestVersion)}` : "检查更新"}">${updateState.result?.hasUpdate ? "新版本" : "更新"}${updateState.result?.hasUpdate ? `<span class="update-dot"></span>` : ""}</button>
-            <button id="mobile-api-btn" class="mobile-top-btn" type="button">API</button>
+            <button id="mobile-api-btn" class="mobile-top-btn" type="button">接口</button>
             <button id="mobile-group-tab-btn" class="mobile-top-btn ${isGroupsView ? "active" : ""}" type="button">群聊${anyGroupNeedsAuth ? "•" : ""}</button>
           </div>
         </div>
@@ -3771,7 +3771,7 @@ function render(): void {
     root.innerHTML = `
       <div class="desktop-shell">
         <aside class="service-rail">
-          <div class="rail-brand" title="智群 · 多 Agent 群聊协作">
+          <div class="rail-brand" title="智群 · 多智能体群聊协作">
             <img src="/logos/app-logo.png" alt="智群" class="rail-brand-img" draggable="false" />
           </div>
           <div class="rail-divider"></div>
@@ -4378,8 +4378,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelector("#coord-accept")?.addEventListener("click",()=>{ if(state.activeGroupId){coord.advanceGoal(state.activeGroupId,"accept"); render();} });
   document.querySelector("#coord-rework")?.addEventListener("click",()=>{ if(state.activeGroupId){coord.advanceGoal(state.activeGroupId,"rework"); render();} });
   document.querySelector("#coord-verify")?.addEventListener("click",()=>{ if(state.activeGroupId){groupComposerAlert=coord.verifyAndPromote(state.activeGroupId); render();} });
-  document.querySelector("#coord-goal-restart")?.addEventListener("click",()=>{ if(state.activeGroupId){coord.restartGoal(state.activeGroupId); groupComposerAlert="Goal 已重新开始，从阶段1对齐目标"; render();} });
-  document.querySelector("#coord-goal-clear")?.addEventListener("click",()=>{ if(state.activeGroupId){coord.clearGoal(state.activeGroupId); groupComposerAlert="Goal 已结束清除，可新建下一个"; render();} });
+  document.querySelector("#coord-goal-restart")?.addEventListener("click",()=>{ if(state.activeGroupId){coord.restartGoal(state.activeGroupId); groupComposerAlert="项目已重新开始，从阶段1对齐目标"; render();} });
+  document.querySelector("#coord-goal-clear")?.addEventListener("click",()=>{ if(state.activeGroupId){coord.clearGoal(state.activeGroupId); groupComposerAlert="项目已结束清除，可新建下一个"; render();} });
   document.querySelector("#coord-close")?.addEventListener("click",()=>{ if(state.activeGroupId){coord.setPanelOpen(state.activeGroupId,false); render();} });
   document.querySelector("#coord-open")?.addEventListener("click",()=>{ if(state.activeGroupId){coord.setPanelOpen(state.activeGroupId,true); render();} });
   const submitGroupMessage = async () => {
@@ -5130,7 +5130,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       await navigator.clipboard.writeText(cur.fileExportResult.bundleJson);
       cur.copyHint = "已复制密文备份内容";
     } catch {
-      cur.copyHint = "复制失败，请点击保存 .maam 文件";
+      cur.copyHint = "复制失败，请点击保存备份文件";
     }
     render();
   });
@@ -5341,14 +5341,14 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       button.dataset.copyLabel = "复制中…";
       try {
         await invoke<void>("copy_account_cookie", { providerId: provider.id, uuid });
-        button.dataset.copyLabel = "已复制 Cookie";
+        button.dataset.copyLabel = "已复制登录凭证";
         button.classList.add("copied");
         feedbackTimer = window.setTimeout(() => {
           button.classList.remove("copied");
-          button.dataset.copyLabel = "复制 Cookie";
+          button.dataset.copyLabel = "复制登录凭证";
         }, 1800);
       } catch (err) {
-        button.dataset.copyLabel = "复制 Cookie";
+        button.dataset.copyLabel = "复制登录凭证";
         if (snapshot?.selectedProviderId === provider.id) {
           snapshot = { ...snapshot, notice: String(err) };
           rerenderPreservingScroll();
@@ -5667,7 +5667,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     if (currentModal.kind !== "rename" || currentModal.saving || currentModal.cookieImporting) return;
     const raw = (currentModal.cookieDraft ?? "").trim();
     if (!raw) {
-      currentModal.error = "请先粘贴要导入的 Cookie 内容";
+      currentModal.error = "请先粘贴要导入的登录凭证内容";
       render();
       return;
     }
@@ -6292,7 +6292,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
             }
             if (!customName || !customUrl) {
               currentModal.error = !customName
-                ? "请填写平台名称（例如：我的 Agent）"
+                ? "请填写平台名称（例如：我的智能体）"
                 : "请填写 Agent 网址（例如：https://example.com/chat）";
               saved = false;
               currentModal.saving = false;
