@@ -4495,3 +4495,6 @@ body,
 .mobile-shell .group-input-row{gap:8px}
 .mobile-shell .group-chat-input{border-radius:14px}
 .mobile-shell .group-send-btn{border-radius:12px}
+
+.group-composer-alert{background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;border-radius:10px;padding:7px 10px;font-size:12px;line-height:1.4}
+.mobile-shell .group-send-btn{min-height:44px;min-width:64px;position:relative;z-index:5;touch-action:manipulation}

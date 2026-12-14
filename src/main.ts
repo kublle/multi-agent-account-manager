@@ -396,6 +396,7 @@ const groupScrollOffsets: Record<string, number> = {};
 let groupScrolledToBottom = true;
 let forceGroupScrollBottom = false;
 let groupSending = false;
+let groupComposerAlert = "";
 let lastRenderedUpdateStage: string | null = null;
 const copyingCookies = new Set<string>();
 let downloadToast: DownloadNoticeEvent | null = null;
@@ -3604,6 +3605,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
             })
             .join("")}
         </div>
+        ${groupComposerAlert ? `<div class="group-composer-alert" role="alert">${escapeHtml(groupComposerAlert)}</div>` : ""}
         <div id="group-target-hint" class="group-composer-hint">${escapeHtml(targetHint)}</div>
         <div class="group-input-wrap">
           <div id="group-mention-menu" class="group-mention-menu" hidden></div>
@@ -4224,9 +4226,18 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   const submitGroupMessage = async () => {
     const gid = state.activeGroupId;
-    if (!gid || groupSending) return;
+    if (!gid) { groupComposerAlert = "还没选中群聊，先选一个群再发送"; render(); return; }
+    if (groupSending) { groupComposerAlert = "上一条还在发送中，稍等一下再发"; render(); restoreScrollPosition(); return; }
+    const domVal = document.querySelector<HTMLTextAreaElement>("#group-chat-input")?.value ?? "";
+    if (domVal) groupDrafts[gid] = domVal;
     const raw = (groupDrafts[gid] ?? "").trim();
-    if (!raw) return;
+    if (!raw) {
+      groupComposerAlert = "先输入内容，再点发送";
+      render(); restoreScrollPosition();
+      document.querySelector<HTMLTextAreaElement>("#group-chat-input")?.focus();
+      return;
+    }
+    groupComposerAlert = "";
     const group = state.groupChats.find((g) => g.id === gid);
     const chosen = (groupTargets[gid] ?? []).filter((t) =>
       group?.members.some((m) => sameAccountKey(m, t))
@@ -4259,21 +4270,19 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       chosen.length === 0 &&
       chosenAutoChannels.length === 0;
     if (!inline.hasMention && chosen.length === 0 && chosenAutoChannels.length === 0 && !explicitAll) {
-      if (snapshot) {
-        snapshot = {
-          ...snapshot,
-          notice:
-            "喊谁谁回：请先 @点名（@所有人则全体响应），或明确点选成员/全体成员/自动；没喊的成员不会回复",
-        };
-      }
+      groupComposerAlert = "喊谁谁回：先 @点名（@所有人全体响应），或点选成员/全体成员；没喊的不会回复";
+      if (!raw.startsWith("@")) groupDrafts[gid] = "@" + raw;
       render();
       restoreScrollPosition();
+      const el = document.querySelector<HTMLTextAreaElement>("#group-chat-input");
+      if (el) { el.focus(); el.setSelectionRange(1, 1); el.dispatchEvent(new Event("input", { bubbles: true })); }
       return;
     }
     const effectiveTargets = explicitAll
       ? (group?.members ?? []).map((m) => ({ providerId: m.providerId, uuid: m.uuid }))
       : chosen;
     groupSending = true;
+    window.setTimeout(() => { if (groupSending) { groupSending = false; render(); restoreScrollPosition(); } }, 20000);
     forceGroupScrollBottom = true;
     groupDrafts[gid] = "";
     render();
@@ -4288,8 +4297,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       });
     } finally {
       groupSending = false;
-      if (!ok && !groupDrafts[gid]) {
-        groupDrafts[gid] = raw;
+      if (!ok) {
+        if (!groupDrafts[gid]) groupDrafts[gid] = raw;
+        groupComposerAlert = snapshot?.notice ? String(snapshot.notice) : "发送失败，请重试";
       }
       render();
       restoreScrollPosition();
@@ -4538,6 +4548,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
     groupInputEl.addEventListener("input", () => {
       groupDrafts[activeGid] = groupInputEl.value;
+      if (groupComposerAlert && groupInputEl.value.includes("@")) { groupComposerAlert = ""; document.querySelector(".group-composer-alert")?.remove(); }
       syncInlineMentionAutoExclusion();
       updateComposerHint();
       syncMentionMenu();
