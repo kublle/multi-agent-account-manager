@@ -1457,7 +1457,8 @@ function formatGroupPickerHint(
 
 function onlineAgentEntries(state: ManagerSnapshot): Array<{ name: string; platform: string; status: string; providerId?: string; uuid?: string; externalId?: string }> {
   const web = state.accounts
-    .filter((a) => a.authState !== "logged_out" && !findAccountPageError(state, a))
+    // 爹地要求：在线列表只显示能正常在线的——已确认登录且页面无异常，未确认/加载中/异常都不算
+    .filter((a) => a.authState === "authenticated" && !findAccountPageError(state, a))
     .map((a) => ({
       name: a.alias,
       platform: state.providers.find((p) => canonicalProviderId(p.id) === canonicalProviderId(a.providerId))?.name ?? a.providerId,
@@ -1465,7 +1466,9 @@ function onlineAgentEntries(state: ManagerSnapshot): Array<{ name: string; platf
       providerId: a.providerId,
       uuid: a.uuid,
     }));
-  const external = (state.externalAgents ?? []).map((e) => ({
+  const external = (state.externalAgents ?? [])
+    .filter((e) => e.kind === "openai_api" ? Boolean(e.baseUrl && e.apiKey && e.model) : Boolean(e.command))
+    .map((e) => ({
     name: e.name,
     platform: e.kind === "openai_api" ? "API Agent" : "CLI Agent",
     status: "已配置",
