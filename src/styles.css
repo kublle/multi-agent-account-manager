@@ -4699,3 +4699,8 @@ body,
 .coord-row{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
 .coord-title{font-weight:700}.coord-panel button{border-radius:999px;padding:1px 7px;font-size:10.5px;line-height:1.4}
 .coord-ledger{display:flex;flex-wrap:wrap;gap:4px;margin-top:3px;opacity:.85}
+
+/* v0.4.4 协调闭环：可收起/再打开 */
+.coord-collapsed{margin:3px 0;text-align:left}
+.coord-collapsed button{border-radius:999px;padding:1px 9px;font-size:10.5px;line-height:1.5;opacity:.85}
+#coord-close{margin-left:auto;opacity:.85}

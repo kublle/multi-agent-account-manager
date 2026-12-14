@@ -3663,12 +3663,16 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
             </div>
           ` : ""}
         </div>
-        <div class="coord-panel">
+        ${coord.isPanelOpen(activeGroup.id) ? `<div class="coord-panel">
           ${(()=>{ const g=coord.getGoal(activeGroup.id); const led=coord.getLedger(activeGroup.id); const mc=coord.memoryCounts(activeGroup.id); const unread=coord.unreadCount(activeGroup.id, activeGroup.messages.length); coord.watchdog(activeGroup.id);
+            const goalBtns = !g ? `<button id="coord-goal-new" type="button">新建Goal</button>`
+              : g.done ? `<button id="coord-goal-new" type="button">新建Goal</button><button id="coord-goal-restart" type="button">重新开始</button><button id="coord-goal-clear" type="button">结束清除</button>`
+              : `<button id="coord-accept" type="button">验收推进</button><button id="coord-rework" type="button">打回</button><button id="coord-verify" type="button">验证沉淀</button><button id="coord-goal-restart" type="button">重新开始</button><button id="coord-goal-clear" type="button">结束Goal</button>`;
             return `<div class="coord-row"><span class="coord-title">协调</span><span>管理员先答：${workflowMode==="captain"?"队长模式":"并行/点名"}</span><span>未读增量 ${unread}</span><span>记忆 成员${mc.member}/群${mc.group}/团队${mc.team}</span>
-            ${g?`<span class="coord-goal">Goal：${escapeHtml(g.title)} · ${g.done?"已完成":`阶段${g.current+1}/${g.stages.length} ${escapeHtml(g.stages[g.current]?.title??"")}`}</span><button id="coord-accept" type="button">验收推进</button><button id="coord-rework" type="button">打回</button><button id="coord-verify" type="button">验证沉淀</button>`:`<button id="coord-goal-new" type="button">新建Goal</button>`}
+            ${g?`<span class="coord-goal">Goal：${escapeHtml(g.title)} · ${g.done?"已完成 ✅":`阶段${g.current+1}/${g.stages.length} ${escapeHtml(g.stages[g.current]?.title??"")}`}</span>`:""}${goalBtns}
+            <button id="coord-close" type="button" title="收起协调面板">收起 ▾</button>
             </div>${led.length?`<div class="coord-ledger">${led.map(e=>`<span>${escapeHtml(e.from)}→${escapeHtml(e.to)} ${e.status}</span>`).join("")}</div>`:""}`; })()}
-        </div>
+        </div>` : `<div class="coord-collapsed"><button id="coord-open" type="button">协调 ▸</button></div>`}
         ${groupComposerAlert ? `<div class="group-composer-alert" role="alert">${escapeHtml(groupComposerAlert)}</div>` : ""}
         <div id="group-target-hint" class="group-composer-hint">${escapeHtml(targetHint)}</div>
         <div class="group-input-wrap">
@@ -4374,6 +4378,10 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelector("#coord-accept")?.addEventListener("click",()=>{ if(state.activeGroupId){coord.advanceGoal(state.activeGroupId,"accept"); render();} });
   document.querySelector("#coord-rework")?.addEventListener("click",()=>{ if(state.activeGroupId){coord.advanceGoal(state.activeGroupId,"rework"); render();} });
   document.querySelector("#coord-verify")?.addEventListener("click",()=>{ if(state.activeGroupId){groupComposerAlert=coord.verifyAndPromote(state.activeGroupId); render();} });
+  document.querySelector("#coord-goal-restart")?.addEventListener("click",()=>{ if(state.activeGroupId){coord.restartGoal(state.activeGroupId); groupComposerAlert="Goal 已重新开始，从阶段1对齐目标"; render();} });
+  document.querySelector("#coord-goal-clear")?.addEventListener("click",()=>{ if(state.activeGroupId){coord.clearGoal(state.activeGroupId); groupComposerAlert="Goal 已结束清除，可新建下一个"; render();} });
+  document.querySelector("#coord-close")?.addEventListener("click",()=>{ if(state.activeGroupId){coord.setPanelOpen(state.activeGroupId,false); render();} });
+  document.querySelector("#coord-open")?.addEventListener("click",()=>{ if(state.activeGroupId){coord.setPanelOpen(state.activeGroupId,true); render();} });
   const submitGroupMessage = async () => {
     const gid = state.activeGroupId;
     if (!gid) { groupComposerAlert = "还没选中群聊，先选一个群再发送"; render(); return; }

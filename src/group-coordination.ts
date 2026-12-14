@@ -50,6 +50,11 @@ export function advanceGoal(groupId: string, action: "accept"|"rework") {
   save(s);
 }
 export function clearGoal(groupId: string) { const s = load(); delete s.goals[groupId]; save(s); }
+export function restartGoal(groupId: string) { const g = getGoal(groupId); if (g) createGoal(groupId, g.title); }
+// 协调面板折叠状态（按群记住，关掉后只留小入口可再打开）
+const panelKey = (g: string) => `zhiqun_coord_open_${g}`;
+export function isPanelOpen(groupId: string): boolean { return localStorage.getItem(panelKey(groupId)) !== "0"; }
+export function setPanelOpen(groupId: string, open: boolean) { try { localStorage.setItem(panelKey(groupId), open ? "1" : "0"); } catch {} }
 export function remember(groupId: string, msgId: string, sender: string, text: string) {
   if (!text.trim() || isPass(text)) return;
   const s = load(); if (s.seen.includes(msgId)) return; s.seen.push(msgId);
