@@ -1731,7 +1731,7 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
           </div>
           <details class="about-license">
             <summary>关于 / 许可</summary>
-            <div class="modal-hint">BOT群 基于开源项目 multi-agent-account-manager（叠号，作者 ldjx7）修改，遵循 Apache License 2.0。原项目归属与许可声明保留如下：</div>
+            <div class="modal-hint">智群 基于开源项目 multi-agent-account-manager（叠号，作者 ldjx7）修改，遵循 Apache License 2.0。原项目归属与许可声明保留如下：</div>
             <pre class="license-text">                                 Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
@@ -3725,8 +3725,8 @@ function render(): void {
     root.innerHTML = `
       <div class="desktop-shell">
         <aside class="service-rail">
-          <div class="rail-brand" title="BOT群 · 多 Agent 群聊协作">
-            <img src="/logos/app-logo.png" alt="BOT群" class="rail-brand-img" draggable="false" />
+          <div class="rail-brand" title="智群 · 多 Agent 群聊协作">
+            <img src="/logos/app-logo.png" alt="智群" class="rail-brand-img" draggable="false" />
           </div>
           <div class="rail-divider"></div>
           <div class="rail-providers">
