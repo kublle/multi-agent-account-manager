@@ -306,7 +306,7 @@ const ICON_SYNC = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" s
 const ICON_QR_SCAN = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" x2="17" y1="12" y2="12"/></svg>`;
 const syncingMsgIds = new Set<string>();
 
-const THEME_STORAGE_KEY = "maam_theme_mode";
+const THEME_STORAGE_KEY = "maam_theme_mode_v2"; // v0.4.2 换键：旧浅色存档不再盖住深色科技UI，默认深色
 const systemDarkQuery = window.matchMedia("(prefers-color-scheme: dark)");
 let themeMode: ThemeMode = loadSavedThemeMode();
 

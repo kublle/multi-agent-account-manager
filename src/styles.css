@@ -4662,3 +4662,23 @@ body,
 :root[data-theme="dark"] .group-chat-input{background:rgba(21,28,45,.78);border:1px solid var(--border-strong);color:var(--text-main);backdrop-filter:blur(12px)}
 :root[data-theme="dark"] .workflow-mode-btn,:root[data-theme="dark"] .group-target-menu-btn{background:rgba(30,41,59,.55);border-color:var(--border-strong);color:var(--text-sub)}
 :root[data-theme="dark"] .workflow-mode-btn.active,:root[data-theme="dark"] .group-target-menu-btn.active{background:linear-gradient(135deg,#2563eb,#06b6d4);color:#fff;border-color:transparent}
+
+/* ===== v0.4.2 真机修复：输入区溢出/点名被缩/发送错位 ===== */
+.group-composer{box-sizing:border-box;width:100%;max-width:100%;overflow:visible}
+.mobile-shell .group-workflow-bar{flex-wrap:wrap;overflow:visible;justify-content:flex-start;row-gap:6px}
+.group-target-wrap{flex:0 0 auto;position:relative;z-index:45}
+.group-target-wrap .group-target-menu-btn{position:static;max-width:none;min-width:96px;height:30px;padding:0 12px;font-size:12.5px;white-space:nowrap;overflow:visible;text-overflow:clip}
+.group-target-wrap .group-target-menu{position:absolute;left:0;top:calc(100% + 6px);bottom:auto;width:min(300px,86vw);max-height:min(50vh,300px);overflow-y:auto;z-index:60}
+.workflow-mode-group{flex:0 1 auto;flex-wrap:wrap}
+.group-composer-hint{white-space:normal;overflow:visible;text-overflow:clip}
+.group-input-wrap{width:100%;max-width:100%;box-sizing:border-box}
+.group-input-row{position:relative;display:block;width:100%;max-width:100%;box-sizing:border-box}
+.group-chat-input{display:block;width:100%;max-width:100%;box-sizing:border-box;min-height:104px;padding:12px 88px 44px 14px}
+.mobile-shell .group-chat-input{width:100%;max-width:100%;box-sizing:border-box;min-height:104px;padding:12px 88px 44px 14px}
+.group-send-btn{position:absolute;right:10px;bottom:10px;left:auto;min-width:68px;min-height:40px;z-index:5}
+/* 深色UI补强：群聊区/输入区/气泡在深色下完整生效 */
+:root[data-theme="dark"] .group-composer{background:rgba(11,16,29,.88);border-top:1px solid var(--border);backdrop-filter:blur(14px)}
+:root[data-theme="dark"] .group-messages{background:transparent}
+:root[data-theme="dark"] .group-bubble.assistant{color:var(--text-main)}
+:root[data-theme="dark"] .group-composer-hint{color:var(--text-muted)}
+.mobile-shell .group-send-btn{position:absolute;right:10px;bottom:10px;left:auto}
