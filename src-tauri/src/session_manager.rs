@@ -3078,7 +3078,10 @@ fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> String {
         || /^(?:正在|努力|准备|开始)[^\n。！？!?]{1,32}$/.test(l)
         || /^[\u4e00-\u9fa5A-Za-z0-9 _\-]{1,18}中$/.test(l)
         || /^(?:正在|努力|开始)?(?:搜索|联网搜索|检索|查询|思考|深度思考|分析|阅读|读取|读入|解析|打开|下载|提取|整合|合并|修订|完善|优化|确认|等待|接收|获取|拉取|同步|写入|保存|浏览|整理|生成|处理|准备|加载|连接|预热|调用|执行|工作|研究|检查|审阅|评审|核对|评估|起草|撰写|编写|规划|制定|综合|汇总|梳理|对比|查看|构思|草拟|校验|复核|总结)[^\n。！？!?]{0,30}$/.test(l)
-        || /^(?:已(?:搜索|阅读|读取|检索|解析|接收|获取|加载|打开|提取|合并|整合|浏览|思考|检查|审阅|核对)[^\n。！？!?]{0,24})$/.test(l)
+        || /^(?:已(?:搜索|阅读|读取|检索|解析|接收|获取|加载|打开|提取|合并|整合|浏览|思考|检查|审阅|核对|处理|完成|运行|执行)[^\n。！？!?]{0,24})$/.test(l)
+        || /^(?:WorkBuddy|星辰|Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆)?\s*已(?:处理|完成|运行|执行|思考)\s*\d+(?:\.\d+)?\s*(?:s|秒|ms|分钟|min)?$/i.test(l)
+        || /^\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?$/.test(l)
+        || /^\d{1,2}:\d{2}(?::\d{2})?$/.test(l)
         || /^(?:Searching|Researching|Thinking|Analyzing|Reading|Browsing|Generating|Loading|Fetching|Parsing|Opening|Merging|Synthesizing|Processing|Preparing|Running|Calling|Executing|Working|Warming\s*up|Sending|Retrieving|Checking|Reviewing|Drafting|Writing|Planning|Summarizing|Verifying|Evaluating)\b[^\n.!?]{0,70}$/i.test(l)
       );
     };
@@ -3096,6 +3099,10 @@ fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> String {
         if (!isIdleOnlyStatus(s) && !extraIdleRe.test(s)) statusBusy = true;
         return '';
       }
+      // 星辰/WorkBuddy：状态行「WorkBuddy 已处理 25s」与时间戳行不是正文，剥掉；纯状态/时间戳返回空继续等正文
+      s = s.replace(/^(?:(?:WorkBuddy|星辰|Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆)?\s*已(?:处理|完成|运行|执行|思考)\s*\d+(?:\.\d+)?\s*(?:s|秒|ms|分钟|min)?|\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?|\d{1,2}:\d{2}(?::\d{2})?)\s*\r?\n+/i, '').trim();
+      s = s.replace(/\r?\n\s*(?:(?:WorkBuddy|星辰|Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆)?\s*已(?:处理|完成|运行|执行|思考)\s*\d+(?:\.\d+)?\s*(?:s|秒|ms|分钟|min)?|\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?|\d{1,2}:\d{2}(?::\d{2})?)\s*$/i, '').trim();
+      if (/^(?:(?:WorkBuddy|星辰|Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆)?\s*已(?:处理|完成|运行|执行|思考)\s*\d+(?:\.\d+)?\s*(?:s|秒|ms|分钟|min)?|\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?|\d{1,2}:\d{2}(?::\d{2})?)$/i.test(s)) { statusBusy = true; if (!progressText) progressText = s; return ''; }
       const leadStatusRe = /^(?:(?:Muse|Hark)\s*\r?\n+|(?:正在预热|预热中|空闲中|仍在发送中|发送中|正在搜索网页|正在联网搜索|正在搜索|搜索中|正在思考|思考中|读取中|解析中|处理中|生成中|正在[^\r\n。！？!?]{1,28}[。….]?|已(?:搜索|阅读|读取|检索|解析)[^\r\n]{0,20}[。….]?|Thinking[.\s]*|Searching[.\s]*|Reading[.\s]*|Thought for \d+s?)\s*\r?\n+)+/i;
       s = s.replace(leadStatusRe, '').trim();
       const leadSpeakerRe = /^(?:(?:Gemini|ChatGPT|Claude|DeepSeek|Grok|Kimi)\s*(?:说|said|says)\s*[:：]?\s*\r?\n+|(?:Gemini|ChatGPT|Claude|DeepSeek|Grok|Kimi)\s*(?:说|said|says)\s*[:：]\s*)+/i;
@@ -3810,7 +3817,10 @@ fn build_group_sync_latest_js(adapter: &SiteAdapterConfig, raw_user_content: &st
         || /^(?:正在|努力|准备|开始)[^\n。！？!?]{1,32}$/.test(l)
         || /^[\u4e00-\u9fa5A-Za-z0-9 _\-]{1,18}中$/.test(l)
         || /^(?:正在|努力|开始)?(?:搜索|联网搜索|检索|查询|思考|深度思考|分析|阅读|读取|读入|解析|打开|下载|提取|整合|合并|修订|完善|优化|确认|等待|接收|获取|拉取|同步|写入|保存|浏览|整理|生成|处理|准备|加载|连接|预热|调用|执行|工作|研究|检查|审阅|评审|核对|评估|起草|撰写|编写|规划|制定|综合|汇总|梳理|对比|查看|构思|草拟|校验|复核|总结)[^\n。！？!?]{0,30}$/.test(l)
-        || /^(?:已(?:搜索|阅读|读取|检索|解析|接收|获取|加载|打开|提取|合并|整合|浏览|思考|检查|审阅|核对)[^\n。！？!?]{0,24})$/.test(l)
+        || /^(?:已(?:搜索|阅读|读取|检索|解析|接收|获取|加载|打开|提取|合并|整合|浏览|思考|检查|审阅|核对|处理|完成|运行|执行)[^\n。！？!?]{0,24})$/.test(l)
+        || /^(?:WorkBuddy|星辰|Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆)?\s*已(?:处理|完成|运行|执行|思考)\s*\d+(?:\.\d+)?\s*(?:s|秒|ms|分钟|min)?$/i.test(l)
+        || /^\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?$/.test(l)
+        || /^\d{1,2}:\d{2}(?::\d{2})?$/.test(l)
         || /^(?:Searching|Researching|Thinking|Analyzing|Reading|Browsing|Generating|Loading|Fetching|Parsing|Opening|Merging|Synthesizing|Processing|Preparing|Running|Calling|Executing|Working|Warming\s*up|Sending|Retrieving|Checking|Reviewing|Drafting|Writing|Planning|Summarizing|Verifying|Evaluating)\b[^\n.!?]{0,70}$/i.test(l)
       );
     };
@@ -3820,6 +3830,10 @@ fn build_group_sync_latest_js(adapter: &SiteAdapterConfig, raw_user_content: &st
         .replace(/(\r?\n\s*(复制|Copy|Copy code|Regenerate|重新生成|重试|Retry|Share|分享|Edit|编辑|Like|Dislike)\s*)+$/gi, '')
         .trim();
       if (isTransientProgressOnly(s) || isTransientStatusText(s)) return '';
+      // 星辰/WorkBuddy：状态行「WorkBuddy 已处理 25s」与时间戳行不是正文，剥掉；纯状态/时间戳返回空继续等正文
+      s = s.replace(/^(?:(?:WorkBuddy|星辰|Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆)?\s*已(?:处理|完成|运行|执行|思考)\s*\d+(?:\.\d+)?\s*(?:s|秒|ms|分钟|min)?|\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?|\d{1,2}:\d{2}(?::\d{2})?)\s*\r?\n+/i, '').trim();
+      s = s.replace(/\r?\n\s*(?:(?:WorkBuddy|星辰|Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆)?\s*已(?:处理|完成|运行|执行|思考)\s*\d+(?:\.\d+)?\s*(?:s|秒|ms|分钟|min)?|\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?|\d{1,2}:\d{2}(?::\d{2})?)\s*$/i, '').trim();
+      if (/^(?:(?:WorkBuddy|星辰|Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆)?\s*已(?:处理|完成|运行|执行|思考)\s*\d+(?:\.\d+)?\s*(?:s|秒|ms|分钟|min)?|\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?|\d{1,2}:\d{2}(?::\d{2})?)$/i.test(s)) { statusBusy = true; if (!progressText) progressText = s; return ''; }
       const leadStatusRe = /^(?:(?:Muse|Hark)\s*\r?\n+|(?:正在预热|预热中|空闲中|仍在发送中|发送中|正在搜索网页|正在联网搜索|正在搜索|搜索中|正在思考|思考中|读取中|解析中|处理中|生成中|正在[^\r\n。！？!?]{1,28}[。….]?|已(?:搜索|阅读|读取|检索|解析)[^\r\n]{0,20}[。….]?|Thinking[.\s]*|Searching[.\s]*|Reading[.\s]*|Thought for \d+s?)\s*\r?\n+)+/i;
       s = s.replace(leadStatusRe, '').trim();
       const leadSpeakerRe = /^(?:(?:Gemini|ChatGPT|Claude|DeepSeek|Grok|Kimi)\s*(?:说|said|says)\s*[:：]?\s*\r?\n+|(?:Gemini|ChatGPT|Claude|DeepSeek|Grok|Kimi)\s*(?:说|said|says)\s*[:：]\s*)+/i;
