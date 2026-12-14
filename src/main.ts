@@ -3473,12 +3473,12 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
 
             return `
               <div class="group-msg assistant">
-                <button class="group-msg-avatar-btn" type="button" title="${meta?.isExternal ? `点击编辑「${escapeHtml(senderDisplayName)}」配置` : `点击切换到「${escapeHtml(senderDisplayName)}」原生会话页`}" ${jumpAttrs}>
+                <button class="group-msg-avatar-btn" type="button" title="长按 @ 他 · ${meta?.isExternal ? `点击编辑「${escapeHtml(senderDisplayName)}」配置` : `点击切换到「${escapeHtml(senderDisplayName)}」原生会话页`}" ${senderKey ? `data-longpress-mention-provider="${escapeHtml(senderKey.providerId)}" data-longpress-mention-uuid="${escapeHtml(senderKey.uuid)}" data-longpress-mention-name="${escapeHtml(meta?.alias || senderDisplayName)}"` : ""} ${jumpAttrs}>
                   ${renderMemberAvatarNode(state, meta?.acc, senderDisplayName, "group-msg-avatar", meta?.ext?.kind, senderKey?.providerId)}
                 </button>
                 <div class="group-msg-col">
                   <div class="group-msg-head">
-                    <span class="group-msg-name">${escapeHtml(senderDisplayName)}</span>
+                    <span class="group-msg-name" title="长按 @ 他" ${senderKey ? `data-longpress-mention-provider="${escapeHtml(senderKey.providerId)}" data-longpress-mention-uuid="${escapeHtml(senderKey.uuid)}" data-longpress-mention-name="${escapeHtml(meta?.alias || senderDisplayName)}"` : ""}>${escapeHtml(senderDisplayName)}</span>
                     ${meta ? `<span class="group-provider-tag">${escapeHtml(meta.providerShort)}</span>` : ""}
                     ${msg.autoRoutedChannel ? `<span class="group-auto-pill" title="由渠道按剩余额度自动选号">自动选号</span>` : ""}
                     ${stagePill}
@@ -4317,6 +4317,47 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       groupTargetMenuOpen = false;
       rerenderPreservingScroll();
     });
+  });
+
+  // 长按 Agent 名字/头像：直接在输入框 @他，并锁定点名对象（只有他响应）
+  document.querySelectorAll<HTMLElement>("[data-longpress-mention-provider]").forEach((el) => {
+    let timer: number | undefined;
+    let fired = false;
+    const cancel = () => { if (timer) { window.clearTimeout(timer); timer = undefined; } };
+    el.addEventListener("contextmenu", (e) => e.preventDefault());
+    el.addEventListener("pointerdown", (e) => {
+      fired = false;
+      const sx = e.clientX, sy = e.clientY;
+      const move = (ev: PointerEvent) => { if (Math.abs(ev.clientX - sx) > 10 || Math.abs(ev.clientY - sy) > 10) { cancel(); cleanup(); } };
+      const cleanup = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", cleanup); window.removeEventListener("pointercancel", cleanup); cancel(); };
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", cleanup);
+      window.addEventListener("pointercancel", cleanup);
+      timer = window.setTimeout(() => {
+        fired = true;
+        const gid = state.activeGroupId;
+        const pid = el.dataset.longpressMentionProvider;
+        const uuid = el.dataset.longpressMentionUuid;
+        const name = el.dataset.longpressMentionName;
+        if (!gid || !pid || !uuid || !name) return;
+        const current = [...(groupTargets[gid] ?? [])];
+        if (!current.some((k) => k.providerId === pid && k.uuid === uuid)) current.push({ providerId: pid, uuid });
+        groupTargets[gid] = current;
+        groupAllSelected[gid] = false;
+        const catId = resolveMemberCategory(state, { providerId: pid, uuid }).id;
+        groupAutoChannels[gid] = (groupAutoChannels[gid] ?? []).filter((c) => c !== catId);
+        const input = document.querySelector<HTMLTextAreaElement>("#group-chat-input");
+        const mention = `@${name} `;
+        const base = input?.value ?? groupDrafts[gid] ?? "";
+        if (!base.includes(`@${name}`)) groupDrafts[gid] = mention + base;
+        else groupDrafts[gid] = base;
+        if (navigator.vibrate) navigator.vibrate(30);
+        rerenderPreservingScroll();
+        const next = document.querySelector<HTMLTextAreaElement>("#group-chat-input");
+        if (next) { next.focus(); const pos = next.value.length; next.setSelectionRange(pos, pos); }
+      }, 500);
+    });
+    el.addEventListener("click", (e) => { if (fired) { e.preventDefault(); e.stopPropagation(); fired = false; } }, true);
   });
 
   const submitGroupMessage = async () => {
