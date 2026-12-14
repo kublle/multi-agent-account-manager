@@ -13850,7 +13850,7 @@ impl SessionManager {
         .join("、");
       if !other_names.is_empty() {
         user_sections.push(format!(
-          "[接力标记说明]\n如需补充复核，可在回答末尾附上 @标记（可选：{other_names}）；无需接力则不要写 @。"
+          "[三路协议] 正文里 @名字只是展示不触发；只有被正式点名/委托才交付。若其他成员已完整回答且你无新增信息，只回复 [PASS]。\n[接力标记说明]\n如需补充复核，可在回答末尾附上 @标记（可选：{other_names}）；无需接力则不要写 @。"
         ));
       }
     }

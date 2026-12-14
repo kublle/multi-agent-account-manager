@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import "./styles.css";
 import { PROVIDER_LOGO_DATA } from "./provider-logos";
+import * as coord from "./group-coordination";
 import type {
   AccountKey,
   AccountRecord,
@@ -3266,6 +3267,8 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
     `;
   }
 
+  for (const m of activeGroup.messages) if (m.role==="assistant"&&m.status==="done"){ coord.settleByReply(activeGroup.id, resolveGroupMessageSenderName(state,m), m.content); coord.remember(activeGroup.id,m.id,resolveGroupMessageSenderName(state,m),m.content); }
+  coord.markRead(activeGroup.id, activeGroup.messages.length);
   const workflowMode: GroupWorkflowMode = activeGroup.workflowMode ?? "parallel";
   const maxRelayHops = activeGroup.maxRelayHops ?? 2;
   const draftVal = groupDrafts[activeGroup.id] ?? "";
@@ -3365,7 +3368,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
           <div class="group-empty-desc">${isMobile ? "可在下方切换「并行」「评审流」或「A2A 接力」协作模式；输入 @ 可模糊点名。移动端暂仅 API 成员可自动回复。" : "可在下方切换「并行」「评审流」或「A2A 接力」协作模式；输入 @ 可模糊点名，网页成员将自动绑定独立专属会话。"}</div>
         </div>
       `
-      : activeGroup.messages
+      : activeGroup.messages.filter((m)=>!(m.role==="assistant"&&coord.isPass(m.content)))
           .map((msg: GroupChatMessage) => {
             if (msg.role === "user") {
               const targetSummary =
@@ -3659,6 +3662,12 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
               </select>
             </div>
           ` : ""}
+        </div>
+        <div class="coord-panel">
+          ${(()=>{ const g=coord.getGoal(activeGroup.id); const led=coord.getLedger(activeGroup.id); const mc=coord.memoryCounts(activeGroup.id); const unread=coord.unreadCount(activeGroup.id, activeGroup.messages.length); coord.watchdog(activeGroup.id);
+            return `<div class="coord-row"><span class="coord-title">协调</span><span>管理员先答：${workflowMode==="captain"?"队长模式":"并行/点名"}</span><span>未读增量 ${unread}</span><span>记忆 成员${mc.member}/群${mc.group}/团队${mc.team}</span>
+            ${g?`<span class="coord-goal">Goal：${escapeHtml(g.title)} · ${g.done?"已完成":`阶段${g.current+1}/${g.stages.length} ${escapeHtml(g.stages[g.current]?.title??"")}`}</span><button id="coord-accept" type="button">验收推进</button><button id="coord-rework" type="button">打回</button><button id="coord-verify" type="button">验证沉淀</button>`:`<button id="coord-goal-new" type="button">新建Goal</button>`}
+            </div>${led.length?`<div class="coord-ledger">${led.map(e=>`<span>${escapeHtml(e.from)}→${escapeHtml(e.to)} ${e.status}</span>`).join("")}</div>`:""}`; })()}
         </div>
         ${groupComposerAlert ? `<div class="group-composer-alert" role="alert">${escapeHtml(groupComposerAlert)}</div>` : ""}
         <div id="group-target-hint" class="group-composer-hint">${escapeHtml(targetHint)}</div>
@@ -4360,6 +4369,11 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     el.addEventListener("click", (e) => { if (fired) { e.preventDefault(); e.stopPropagation(); fired = false; } }, true);
   });
 
+  const workflowModeName = (st: ManagerSnapshot, gid: string) => { const g=st.groupChats.find(x=>x.id===gid); return g?.workflowMode==="captain" ? "队长" : "我"; };
+  document.querySelector("#coord-goal-new")?.addEventListener("click",()=>{ const t=(groupDrafts[state.activeGroupId??""]||"").trim()||"群聊目标"; if(state.activeGroupId){coord.createGoal(state.activeGroupId,t); render();} });
+  document.querySelector("#coord-accept")?.addEventListener("click",()=>{ if(state.activeGroupId){coord.advanceGoal(state.activeGroupId,"accept"); render();} });
+  document.querySelector("#coord-rework")?.addEventListener("click",()=>{ if(state.activeGroupId){coord.advanceGoal(state.activeGroupId,"rework"); render();} });
+  document.querySelector("#coord-verify")?.addEventListener("click",()=>{ if(state.activeGroupId){groupComposerAlert=coord.verifyAndPromote(state.activeGroupId); render();} });
   const submitGroupMessage = async () => {
     const gid = state.activeGroupId;
     if (!gid) { groupComposerAlert = "还没选中群聊，先选一个群再发送"; render(); return; }
@@ -4417,6 +4431,10 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     const effectiveTargets = explicitAll
       ? (group?.members ?? []).map((m) => ({ providerId: m.providerId, uuid: m.uuid }))
       : chosen;
+    if (!coord.budgetCheck(gid)) { groupComposerAlert = "触发太频繁，已防刷屏限流，稍等一分钟"; render(); return; }
+    { const names = (effectiveTargets.length?effectiveTargets:(group?.members??[])).map(t=>resolveMemberMeta(state,t).alias);
+      const fromName = workflowModeName(state,gid); const r = coord.recordCalls(gid, fromName, names, raw);
+      if (r.rejected.length) groupComposerAlert = `等待环拦截：${r.rejected.join("、")}`; }
     groupSending = true;
     window.setTimeout(() => { if (groupSending) { groupSending = false; render(); restoreScrollPosition(); } }, 20000);
     forceGroupScrollBottom = true;
@@ -4729,8 +4747,11 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
   }
 
+  let mergeTimer: number | undefined;
   document.querySelector("#group-send-btn")?.addEventListener("click", () => {
-    void submitGroupMessage();
+    // 连发合并：800ms 内补充的内容合并成一次发送
+    if (mergeTimer) window.clearTimeout(mergeTimer);
+    mergeTimer = window.setTimeout(() => { void submitGroupMessage(); }, 800);
   });
 
   document.querySelector("#theme-toggle-btn")?.addEventListener("click", () => {
@@ -6223,6 +6244,18 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     if (currentModal.kind === "add" || currentModal.kind === "rename") {
       if (currentModal.saving) return;
       const supportsProxy = supportsAccountProxy(state.platform);
+      // 直接读输入框现值：安卓输入法/自动填充时 input 事件可能没同步到 draft，
+      // 只读 draft 会把已填内容当空，像点了没反应。
+      const domVal = (id: string) =>
+        document.querySelector<HTMLInputElement>(id)?.value;
+      if (currentModal.kind === "add") {
+        const cn = domVal("#modal-custom-name-input");
+        const cu = domVal("#modal-custom-url-input");
+        if (cn !== undefined) currentModal.customNameDraft = cn;
+        if (cu !== undefined) currentModal.customUrlDraft = cu;
+      }
+      const domAlias = domVal("#modal-alias-input");
+      if (domAlias !== undefined) currentModal.draft = domAlias;
       const alias = currentModal.draft.trim();
       const proxyUrl = supportsProxy ? currentModal.proxyDraft.trim() : undefined;
       const timezone = currentModal.timezoneDraft.trim();
@@ -6243,12 +6276,35 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
             choice === "__custom__" || (preset !== undefined && !preset.entryUrl && !savedEntry);
           if (needsCustom) {
             const customName = (currentModal.customNameDraft ?? "").trim();
-            const customUrl = (currentModal.customUrlDraft ?? "").trim();
+            let customUrl = (currentModal.customUrlDraft ?? "").trim();
+            // 没写协议头自动补 https://，别让用户填了域名还被拒像没反应。
+            if (customUrl && !/^[a-z][a-z0-9+.-]*:\/\//i.test(customUrl)) {
+              customUrl = `https://${customUrl}`;
+              currentModal.customUrlDraft = customUrl;
+            }
             if (!customName || !customUrl) {
-              currentModal.error = "请填写平台名称和 Agent 网址";
+              currentModal.error = !customName
+                ? "请填写平台名称（例如：我的 Agent）"
+                : "请填写 Agent 网址（例如：https://example.com/chat）";
               saved = false;
               currentModal.saving = false;
               render();
+              document
+                .querySelector<HTMLInputElement>(
+                  !customName ? "#modal-custom-name-input" : "#modal-custom-url-input"
+                )
+                ?.focus();
+              document
+                .querySelector("#modal-error-box")
+                ?.scrollIntoView({ block: "center", behavior: "smooth" });
+              return;
+            }
+            if (!customUrl.startsWith("https://")) {
+              currentModal.error = "网址必须以 https:// 开头，请改成 https 地址";
+              saved = false;
+              currentModal.saving = false;
+              render();
+              document.querySelector("#modal-error-box")?.scrollIntoView({ block: "center", behavior: "smooth" });
               return;
             }
             if (canonicalProviderId(choice) === "deepseek-harness" && !customUrl.startsWith("https://")) {

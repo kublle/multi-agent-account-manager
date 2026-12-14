@@ -4690,3 +4690,12 @@ body,
 
 /* 长按名字/头像 @他：禁止选中/系统长按菜单 */
 .group-msg-name,.group-msg-avatar-btn{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:manipulation;cursor:pointer}
+
+/* ===== v0.4.3 真机修复：点名弹窗向上弹出+可滚动 ===== */
+.group-target-wrap .group-target-menu{position:absolute;left:0;bottom:calc(100% + 6px);top:auto;width:min(200px,62vw);max-width:min(200px,62vw);max-height:min(42vh,260px);padding:8px;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;touch-action:pan-y;z-index:80}
+.group-target-menu .group-target-chips.grouped{max-height:none;overflow:visible}
+
+.coord-panel{margin:6px 0;padding:8px 10px;border:1px solid rgba(120,160,255,.25);border-radius:12px;background:rgba(20,30,60,.35);font-size:12px}
+.coord-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.coord-title{font-weight:700}.coord-panel button{border-radius:999px;padding:3px 10px}
+.coord-ledger{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;opacity:.85}
