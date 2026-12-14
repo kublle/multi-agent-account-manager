@@ -3074,7 +3074,7 @@ fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> String {
       const lines = s.split(/\r?\n/).map((l) => l.trim().replace(/[。….\s]+$/g, '')).filter(Boolean);
       if (lines.length === 0 || lines.length > 3 || s.length > 100) return false;
       return lines.every((l) =>
-        /^(?:Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek)$/i.test(l)
+        /^(?:Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆|WorkBuddy|星辰|星辰超级智能体|Today AI|Codex|DeepSeek Harness|DSH)$/i.test(l)
         || /^(?:正在|努力|准备|开始)[^\n。！？!?]{1,32}$/.test(l)
         || /^[\u4e00-\u9fa5A-Za-z0-9 _\-]{1,18}中$/.test(l)
         || /^(?:正在|努力|开始)?(?:搜索|联网搜索|检索|查询|思考|深度思考|分析|阅读|读取|读入|解析|打开|下载|提取|整合|合并|修订|完善|优化|确认|等待|接收|获取|拉取|同步|写入|保存|浏览|整理|生成|处理|准备|加载|连接|预热|调用|执行|工作|研究|检查|审阅|评审|核对|评估|起草|撰写|编写|规划|制定|综合|汇总|梳理|对比|查看|构思|草拟|校验|复核|总结)[^\n。！？!?]{0,30}$/.test(l)
@@ -3085,12 +3085,20 @@ fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> String {
         || /^\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?$/.test(l)
         || /^\d{1,2}:\d{2}(?::\d{2})?$/.test(l)
         || /^(?:Searching|Researching|Thinking|Analyzing|Reading|Browsing|Generating|Loading|Fetching|Parsing|Opening|Merging|Synthesizing|Processing|Preparing|Running|Calling|Executing|Working|Warming\s*up|Sending|Retrieving|Checking|Reviewing|Drafting|Writing|Planning|Summarizing|Verifying|Evaluating)\b[^\n.!?]{0,70}$/i.test(l)
+        || /^(?:Thought(?:\s+process)?(?:\s+for)?|Thinking|Worked|Ran|Running)\s*(?:for\s*)?\d+(?:\.\d+)?\s*(?:s|sec|seconds?|m|min|minutes?)?$/i.test(l)
+        || /^(?:已深度思考|深度思考已完成|深度思考|思考过程|显示思路|隐藏思路|已思考|思考了|用时|耗时)\s*[（(]?\s*(?:用时\s*)?\d*(?:\.\d+)?\s*(?:s|秒|ms|分钟|min)?\s*[)）]?$/i.test(l)
+        || /^(?:已)?(?:搜索|参考|引用|浏览|阅读)了?\s*\d+\s*(?:个|篇|条)?\s*(?:网页|来源|资料|结果|链接)?$/i.test(l)
+        || /^(?:参考来源|来源|引用来源|Sources?|References?)\s*[:：]?\s*\d*$/i.test(l)
+        || /^\d+\s*(?:个来源|篇参考|条结果|sources?)$/i.test(l)
+        || /^(?:DeepSearch|深度搜索|联网搜索)\s*[….。]*$/i.test(l)
+        || /^(?:共消耗|本次消耗|已消耗|消耗|积分消耗|tokens?|Token)\s*[:：]?\s*\d[\d,.]*\s*(?:积分|tokens?)?[^\n]{0,40}$/i.test(l)
+        || /^(?:内容由\s*AI\s*生成|AI\s*生成[，,].*|本回答由\s*AI\s*生成.*|仅供参考[，,。].*)$/i.test(l)
       );
     };
     const escRe = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const cleanChrome = (txt) => {
       let s = (txt || '')
-        .replace(/(\r?\n\s*(复制|Copy|Copy code|Regenerate|重新生成|重试|Retry|Share|分享|Edit|编辑|Like|Dislike)\s*)+$/gi, '')
+        .replace(/(\r?\n\s*(复制|Copy|Copy code|Regenerate|重新生成|重试|Retry|Share|分享|Edit|编辑|Like|Dislike|内容由\s*AI\s*生成[^\r\n]*|本回答由\s*AI\s*生成[^\r\n]*|AI\s*生成[，,][^\r\n]*仅供参考[^\r\n]*)\s*)+$/gi, '')
         .trim();
       if (isTransientProgressOnly(s)) {
         statusBusy = true;
@@ -3109,11 +3117,11 @@ fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> String {
       s = s.replace(/^(?:共消耗|本次消耗|已消耗|消耗|共计消耗|积分消耗)\s*\d+(?:\.\d+)?\s*积分[^\r\n]{0,40}\s*\r?\n+/i, '').trim();
       s = s.replace(/\r?\n\s*(?:共消耗|本次消耗|已消耗|消耗|共计消耗|积分消耗)\s*\d+(?:\.\d+)?\s*积分[^\r\n]{0,40}\s*$/i, '').trim();
       if (/^(?:(?:共消耗|本次消耗|已消耗|消耗|共计消耗|积分消耗)\s*\d+(?:\.\d+)?\s*积分[^\r\n]{0,40}|积分\s*[:：]?\s*\d+(?:\.\d+)?[^\r\n]{0,40})$/i.test(s)) { statusBusy = true; if (!progressText) progressText = s; return ''; }
-      const leadStatusRe = /^(?:(?:Muse|Hark)\s*\r?\n+|(?:正在预热|预热中|空闲中|仍在发送中|发送中|正在搜索网页|正在联网搜索|正在搜索|搜索中|正在思考|思考中|读取中|解析中|处理中|生成中|正在[^\r\n。！？!?]{1,28}[。….]?|已(?:搜索|阅读|读取|检索|解析)[^\r\n]{0,20}[。….]?|Thinking[.\s]*|Searching[.\s]*|Reading[.\s]*|Thought for \d+s?)\s*\r?\n+)+/i;
+      const leadStatusRe = /^(?:(?:Muse|Hark)\s*\r?\n+|(?:正在预热|预热中|空闲中|仍在发送中|发送中|正在搜索网页|正在联网搜索|正在搜索|搜索中|正在思考|思考中|读取中|解析中|处理中|生成中|正在[^\r\n。！？!?]{1,28}[。….]?|已(?:搜索|阅读|读取|检索|解析)[^\r\n]{0,20}[。….]?|Thinking[.\s]*|Searching[.\s]*|Reading[.\s]*|Thought(?:\s+process)?(?:\s+for)?\s*\d*(?:\.\d+)?\s*(?:s|sec|seconds?)?|已深度思考[^\r\n]{0,20}|深度思考已完成[^\r\n]{0,20}|思考了\s*\d+(?:\.\d+)?\s*(?:s|秒)|已(?:搜索|参考|引用|浏览|阅读)了?\s*\d+\s*(?:个|篇|条)?\s*(?:网页|来源|资料|结果)?|参考来源\s*[:：]?\s*\d*|显示思路|思考过程|DeepSearch)\s*\r?\n+)+/i;
       s = s.replace(leadStatusRe, '').trim();
-      const leadSpeakerRe = /^(?:(?:Gemini|ChatGPT|Claude|DeepSeek|Grok|Kimi)\s*(?:说|said|says)\s*[:：]?\s*\r?\n+|(?:Gemini|ChatGPT|Claude|DeepSeek|Grok|Kimi)\s*(?:说|said|says)\s*[:：]\s*)+/i;
+      const leadSpeakerRe = /^(?:(?:Gemini|ChatGPT|Claude|DeepSeek|Grok|Kimi|豆包|小豆|WorkBuddy|星辰|Today AI|Codex|Muse|Hark)\s*(?:说|said|says)\s*[:：]?\s*\r?\n+|(?:Gemini|ChatGPT|Claude|DeepSeek|Grok|Kimi|豆包|小豆|WorkBuddy|星辰|Today AI|Codex|Muse|Hark)\s*(?:说|said|says)\s*[:：]\s*)+/i;
       s = s.replace(leadSpeakerRe, '').trim();
-      if (/^(?:Gemini|ChatGPT|Claude|DeepSeek|Grok|Kimi)\s*(?:说|said|says)\s*[:：]?$/i.test(s)) {
+      if (/^(?:Gemini|ChatGPT|Claude|DeepSeek|Grok|Kimi|豆包|小豆|WorkBuddy|星辰|Today AI|Codex|Muse|Hark)\s*(?:说|said|says)\s*[:：]?$/i.test(s)) {
         return '';
       }
       const tailRe = /(?:(?:Muse|Hark)[ \t\r\n]+(?:正在[\u4e00-\u9fa5]{1,10}|[\u4e00-\u9fa5]{1,8}中|已连接|已阅读|消息|Thinking|Warming\s*up|Sending|Working|Searching|Researching|Replying|Retrieving|Loading|Idle|Connected)(?:[ \t\r\n]+消息)?)+$|(?:\r?\n|\s|^)(?:Muse|Hark|已连接|连接中|正在连接|正在预热|预热中|空闲中|仍在发送中|发送中|努力工作中|工作中|努力思考中|正在思考|思考中|正在搜索|正在搜索网页|搜索中|正在检索|检索中|正在回复|回复中|正在分析|分析中|正在查询|查询中|正在处理|处理中|正在生成|生成中|正在准备|准备中|加载中|待命中|消息|停止|发送|Sending|已阅读|给\s*Hark\s*发消息|附加文件|开始听写|添加附件|发送消息|留下心情|共享页面|更多选项|Go to Ideas|Customize your Feed|\d{1,2}:\d{2})$/i;
@@ -3819,7 +3827,7 @@ fn build_group_sync_latest_js(adapter: &SiteAdapterConfig, raw_user_content: &st
       const lines = s.split(/\r?\n/).map((l) => l.trim().replace(/[。….\s]+$/g, '')).filter(Boolean);
       if (lines.length === 0 || lines.length > 3 || s.length > 100) return false;
       return lines.every((l) =>
-        /^(?:Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek)$/i.test(l)
+        /^(?:Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆|WorkBuddy|星辰|星辰超级智能体|Today AI|Codex|DeepSeek Harness|DSH)$/i.test(l)
         || /^(?:正在|努力|准备|开始)[^\n。！？!?]{1,32}$/.test(l)
         || /^[\u4e00-\u9fa5A-Za-z0-9 _\-]{1,18}中$/.test(l)
         || /^(?:正在|努力|开始)?(?:搜索|联网搜索|检索|查询|思考|深度思考|分析|阅读|读取|读入|解析|打开|下载|提取|整合|合并|修订|完善|优化|确认|等待|接收|获取|拉取|同步|写入|保存|浏览|整理|生成|处理|准备|加载|连接|预热|调用|执行|工作|研究|检查|审阅|评审|核对|评估|起草|撰写|编写|规划|制定|综合|汇总|梳理|对比|查看|构思|草拟|校验|复核|总结)[^\n。！？!?]{0,30}$/.test(l)
@@ -3830,12 +3838,20 @@ fn build_group_sync_latest_js(adapter: &SiteAdapterConfig, raw_user_content: &st
         || /^\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?$/.test(l)
         || /^\d{1,2}:\d{2}(?::\d{2})?$/.test(l)
         || /^(?:Searching|Researching|Thinking|Analyzing|Reading|Browsing|Generating|Loading|Fetching|Parsing|Opening|Merging|Synthesizing|Processing|Preparing|Running|Calling|Executing|Working|Warming\s*up|Sending|Retrieving|Checking|Reviewing|Drafting|Writing|Planning|Summarizing|Verifying|Evaluating)\b[^\n.!?]{0,70}$/i.test(l)
+        || /^(?:Thought(?:\s+process)?(?:\s+for)?|Thinking|Worked|Ran|Running)\s*(?:for\s*)?\d+(?:\.\d+)?\s*(?:s|sec|seconds?|m|min|minutes?)?$/i.test(l)
+        || /^(?:已深度思考|深度思考已完成|深度思考|思考过程|显示思路|隐藏思路|已思考|思考了|用时|耗时)\s*[（(]?\s*(?:用时\s*)?\d*(?:\.\d+)?\s*(?:s|秒|ms|分钟|min)?\s*[)）]?$/i.test(l)
+        || /^(?:已)?(?:搜索|参考|引用|浏览|阅读)了?\s*\d+\s*(?:个|篇|条)?\s*(?:网页|来源|资料|结果|链接)?$/i.test(l)
+        || /^(?:参考来源|来源|引用来源|Sources?|References?)\s*[:：]?\s*\d*$/i.test(l)
+        || /^\d+\s*(?:个来源|篇参考|条结果|sources?)$/i.test(l)
+        || /^(?:DeepSearch|深度搜索|联网搜索)\s*[….。]*$/i.test(l)
+        || /^(?:共消耗|本次消耗|已消耗|消耗|积分消耗|tokens?|Token)\s*[:：]?\s*\d[\d,.]*\s*(?:积分|tokens?)?[^\n]{0,40}$/i.test(l)
+        || /^(?:内容由\s*AI\s*生成|AI\s*生成[，,].*|本回答由\s*AI\s*生成.*|仅供参考[，,。].*)$/i.test(l)
       );
     };
     const escRe = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const cleanChrome = (txt) => {
       let s = (txt || '')
-        .replace(/(\r?\n\s*(复制|Copy|Copy code|Regenerate|重新生成|重试|Retry|Share|分享|Edit|编辑|Like|Dislike)\s*)+$/gi, '')
+        .replace(/(\r?\n\s*(复制|Copy|Copy code|Regenerate|重新生成|重试|Retry|Share|分享|Edit|编辑|Like|Dislike|内容由\s*AI\s*生成[^\r\n]*|本回答由\s*AI\s*生成[^\r\n]*|AI\s*生成[，,][^\r\n]*仅供参考[^\r\n]*)\s*)+$/gi, '')
         .trim();
       if (isTransientProgressOnly(s) || isTransientStatusText(s)) return '';
       // 星辰/WorkBuddy：状态行「WorkBuddy 已处理 25s」与时间戳行不是正文，剥掉；纯状态/时间戳返回空继续等正文
@@ -3846,11 +3862,11 @@ fn build_group_sync_latest_js(adapter: &SiteAdapterConfig, raw_user_content: &st
       s = s.replace(/^(?:共消耗|本次消耗|已消耗|消耗|共计消耗|积分消耗)\s*\d+(?:\.\d+)?\s*积分[^\r\n]{0,40}\s*\r?\n+/i, '').trim();
       s = s.replace(/\r?\n\s*(?:共消耗|本次消耗|已消耗|消耗|共计消耗|积分消耗)\s*\d+(?:\.\d+)?\s*积分[^\r\n]{0,40}\s*$/i, '').trim();
       if (/^(?:(?:共消耗|本次消耗|已消耗|消耗|共计消耗|积分消耗)\s*\d+(?:\.\d+)?\s*积分[^\r\n]{0,40}|积分\s*[:：]?\s*\d+(?:\.\d+)?[^\r\n]{0,40})$/i.test(s)) { statusBusy = true; if (!progressText) progressText = s; return ''; }
-      const leadStatusRe = /^(?:(?:Muse|Hark)\s*\r?\n+|(?:正在预热|预热中|空闲中|仍在发送中|发送中|正在搜索网页|正在联网搜索|正在搜索|搜索中|正在思考|思考中|读取中|解析中|处理中|生成中|正在[^\r\n。！？!?]{1,28}[。….]?|已(?:搜索|阅读|读取|检索|解析)[^\r\n]{0,20}[。….]?|Thinking[.\s]*|Searching[.\s]*|Reading[.\s]*|Thought for \d+s?)\s*\r?\n+)+/i;
+      const leadStatusRe = /^(?:(?:Muse|Hark)\s*\r?\n+|(?:正在预热|预热中|空闲中|仍在发送中|发送中|正在搜索网页|正在联网搜索|正在搜索|搜索中|正在思考|思考中|读取中|解析中|处理中|生成中|正在[^\r\n。！？!?]{1,28}[。….]?|已(?:搜索|阅读|读取|检索|解析)[^\r\n]{0,20}[。….]?|Thinking[.\s]*|Searching[.\s]*|Reading[.\s]*|Thought(?:\s+process)?(?:\s+for)?\s*\d*(?:\.\d+)?\s*(?:s|sec|seconds?)?|已深度思考[^\r\n]{0,20}|深度思考已完成[^\r\n]{0,20}|思考了\s*\d+(?:\.\d+)?\s*(?:s|秒)|已(?:搜索|参考|引用|浏览|阅读)了?\s*\d+\s*(?:个|篇|条)?\s*(?:网页|来源|资料|结果)?|参考来源\s*[:：]?\s*\d*|显示思路|思考过程|DeepSearch)\s*\r?\n+)+/i;
       s = s.replace(leadStatusRe, '').trim();
-      const leadSpeakerRe = /^(?:(?:Gemini|ChatGPT|Claude|DeepSeek|Grok|Kimi)\s*(?:说|said|says)\s*[:：]?\s*\r?\n+|(?:Gemini|ChatGPT|Claude|DeepSeek|Grok|Kimi)\s*(?:说|said|says)\s*[:：]\s*)+/i;
+      const leadSpeakerRe = /^(?:(?:Gemini|ChatGPT|Claude|DeepSeek|Grok|Kimi|豆包|小豆|WorkBuddy|星辰|Today AI|Codex|Muse|Hark)\s*(?:说|said|says)\s*[:：]?\s*\r?\n+|(?:Gemini|ChatGPT|Claude|DeepSeek|Grok|Kimi|豆包|小豆|WorkBuddy|星辰|Today AI|Codex|Muse|Hark)\s*(?:说|said|says)\s*[:：]\s*)+/i;
       s = s.replace(leadSpeakerRe, '').trim();
-      if (/^(?:Gemini|ChatGPT|Claude|DeepSeek|Grok|Kimi)\s*(?:说|said|says)\s*[:：]?$/i.test(s)) return '';
+      if (/^(?:Gemini|ChatGPT|Claude|DeepSeek|Grok|Kimi|豆包|小豆|WorkBuddy|星辰|Today AI|Codex|Muse|Hark)\s*(?:说|said|says)\s*[:：]?$/i.test(s)) return '';
       const tailRe = /(?:(?:Muse|Hark)[ \t\r\n]+(?:正在[\u4e00-\u9fa5]{1,10}|[\u4e00-\u9fa5]{1,8}中|已连接|已阅读|消息|Thinking|Warming\s*up|Sending|Working|Searching|Researching|Replying|Retrieving|Loading|Idle|Connected)(?:[ \t\r\n]+消息)?)+$|(?:\r?\n|\s|^)(?:Muse|Hark|已连接|连接中|正在连接|正在预热|预热中|空闲中|仍在发送中|发送中|努力工作中|工作中|努力思考中|正在思考|思考中|正在搜索|正在搜索网页|搜索中|正在检索|检索中|正在回复|回复中|正在分析|分析中|正在查询|查询中|正在处理|处理中|正在生成|生成中|正在准备|准备中|加载中|待命中|消息|停止|发送|Sending|已阅读|给\s*Hark\s*发消息|附加文件|开始听写|添加附件|发送消息|留下心情|共享页面|更多选项|Go to Ideas|Customize your Feed|\d{1,2}:\d{2})$/i;
       for (let k = 0; k < 10; k++) {
         let next = s.replace(tailRe, '').trim();
