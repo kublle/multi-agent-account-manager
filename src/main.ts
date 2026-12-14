@@ -3685,7 +3685,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
             <textarea
               id="group-chat-input"
               class="group-chat-input"
-              rows="4"
+              rows="1"
               maxlength="4000"
               placeholder="喊谁谁回：@所有人全体响应，@名字只有他响应（回车发送）"
             >${escapeHtml(draftVal)}</textarea>
@@ -4477,6 +4477,14 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   const groupInputEl = document.querySelector<HTMLTextAreaElement>("#group-chat-input");
   if (groupInputEl && state.activeGroupId) {
+    const autoResizeGroupInput = () => {
+      groupInputEl.style.height = "auto";
+      const maxH = 168;
+      const nextH = Math.min(Math.max(groupInputEl.scrollHeight, 54), maxH);
+      groupInputEl.style.height = `${nextH}px`;
+      groupInputEl.style.overflowY = groupInputEl.scrollHeight > maxH ? "auto" : "hidden";
+    };
+    autoResizeGroupInput();
     const activeGid = state.activeGroupId;
     const activeGroup = state.groupChats.find((g) => g.id === activeGid);
     const mentionMenuEl = document.querySelector<HTMLElement>("#group-mention-menu");
@@ -4638,6 +4646,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const inserted = `@${picked.insert} `;
       const nextVal = val.slice(0, activeMentionStart) + inserted + val.slice(cursor);
       groupInputEl.value = nextVal;
+      autoResizeGroupInput();
       groupDrafts[activeGid] = nextVal;
       const nextCursor = activeMentionStart + inserted.length;
       groupInputEl.setSelectionRange(nextCursor, nextCursor);
@@ -4716,6 +4725,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     };
 
     groupInputEl.addEventListener("input", () => {
+      autoResizeGroupInput();
       groupDrafts[activeGid] = groupInputEl.value;
       if (groupComposerAlert && groupInputEl.value.includes("@")) { groupComposerAlert = ""; document.querySelector(".group-composer-alert")?.remove(); }
       syncInlineMentionAutoExclusion();

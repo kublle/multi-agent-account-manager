@@ -4740,3 +4740,6 @@ body,
 .group-input-row .group-target-wrap .group-target-menu{left:0;bottom:calc(100% + 6px);top:auto}
 .group-chat-input,.mobile-shell .group-chat-input{padding:12px 88px 44px 14px;min-height:104px}
 .mobile-shell .group-chat-input{min-height:104px}
+
+/* v0.4.4 输入框自动伸缩：空时缩回一行，内容超出自动撑开，封顶后内部滚动 */
+.group-chat-input,.mobile-shell .group-chat-input{min-height:54px;max-height:168px;padding:14px 88px 14px 14px;resize:none;overflow-y:hidden;transition:height .15s ease}
