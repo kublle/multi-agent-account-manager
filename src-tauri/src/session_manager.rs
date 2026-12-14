@@ -9005,16 +9005,29 @@ impl SessionManager {
     };
 
     if !caps.multi_profile_supported {
-      let mut locked = self.inner.lock().await;
       #[cfg(target_os = "ios")]
-      let msg = "当前系统 WKWebView 不支持独立会话隔离（需 iOS 17+）";
+      {
+        let mut locked = self.inner.lock().await;
+        locked.notice =
+          Some("当前系统 WKWebView 不支持独立会话隔离（需 iOS 17+）".to_string());
+        return Ok(Self::snapshot_from_locked(&locked));
+      }
+      // 安卓/鸿蒙兼容模式：WebView 不支持 MULTI_PROFILE 时不废掉，
+      // 走共享资料单账号登录；已有账号保留不删除、不误判清出。
       #[cfg(not(target_os = "ios"))]
-      let msg = "当前设备系统 WebView 不支持 MULTI_PROFILE 多资料隔离，请先更新 Android System WebView 后重试";
-      locked.notice = Some(msg.to_string());
-      return Ok(Self::snapshot_from_locked(&locked));
+      {
+        let mut locked = self.inner.lock().await;
+        locked.notice = Some(
+          "鸿蒙兼容模式：已启用账号保险库隔离，同平台多账号可切换登录、群聊串行处理（不能真并行）"
+            .to_string(),
+        );
+      }
     }
 
-    if is_cold_start && !caps.profile_names.iter().any(|n| n == &account.uuid) {
+    if caps.multi_profile_supported
+      && is_cold_start
+      && !caps.profile_names.iter().any(|n| n == &account.uuid)
+    {
       let mut locked = self.inner.lock().await;
       locked.notice = Some("上次已提交账号的系统 Profile 已丢失，已停留在管理页".to_string());
       return Ok(Self::snapshot_from_locked(&locked));

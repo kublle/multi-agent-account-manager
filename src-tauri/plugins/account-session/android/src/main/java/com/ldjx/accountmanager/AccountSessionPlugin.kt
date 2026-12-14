@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.PersistableBundle
 import android.os.SystemClock
 import android.provider.Settings
+import android.webkit.CookieManager
 import android.webkit.WebView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -197,6 +198,17 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(JSObject())
     }
 
+    // 兼容模式：鸿蒙/旧 WebView 不支持 MULTI_PROFILE 时走共享资料，不拒绝登录。
+    private fun multiProfileSupported(): Boolean =
+        WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+
+    private fun cookieManagerFor(uuid: String): CookieManager? =
+        if (multiProfileSupported()) {
+            ProfileStore.getInstance().getProfile(uuid)?.cookieManager
+        } else {
+            CookieManager.getInstance()
+        }
+
     @Command
     fun checkCapabilities(invoke: Invoke) {
         activity.runOnUiThread {
@@ -227,11 +239,7 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
             val args = invoke.parseArgs(OpenSessionArgs::class.java)
             activity.runOnUiThread {
                 try {
-                    if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                        invoke.reject("系统 WebView 不支持 MULTI_PROFILE")
-                        return@runOnUiThread
-                    }
-                    if (args.isColdStart) {
+                    if (args.isColdStart && multiProfileSupported()) {
                         val allNames = ProfileStore.getInstance().allProfileNames
                         if (!allNames.contains(args.uuid)) {
                             invoke.reject("已提交账号的 Profile 不存在")
@@ -255,6 +263,10 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                         autoApprove = args.autoApprove,
                     )
 
+                    // 鸿蒙兼容模式：打开账号前切换 Cookie 保险库到该账号。
+                    CompatCookieVault.activate(
+                        activity, spec.providerId, spec.uuid, spec.entryUrl, spec.allowedHosts,
+                    )
                     val existing = AccountSessionCoordinator.beginSession(spec)
                     if (!AccountSessionCoordinator.isCurrent(spec.switchSeq, spec.viewInstanceId)) {
                         invoke.reject("切换请求已过期")
@@ -304,6 +316,9 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
         activity.runOnUiThread {
             try {
                 if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                    // 兼容模式只删该账号保险库，不动共享资料里其他账号登录态。
+                    CompatCookieVault.delete(activity, args.uuid)
+                    GroupWebViewPool.release(args.uuid)
                     invoke.resolve(JSObject())
                     return@runOnUiThread
                 }
@@ -333,12 +348,7 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
         val args = invoke.parseArgs(CopyProfileCookieArgs::class.java)
         activity.runOnUiThread {
             try {
-                if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                    invoke.reject("系统 WebView 不支持 MULTI_PROFILE")
-                    return@runOnUiThread
-                }
-                val cookies = ProfileStore.getInstance().getProfile(args.uuid)
-                    ?.cookieManager?.getCookie(args.url)
+                val cookies = cookieManagerFor(args.uuid)?.getCookie(args.url)
                 if (cookies.isNullOrEmpty()) {
                     invoke.reject("该账号暂无可复制的 Cookie，请先登录")
                     return@runOnUiThread
@@ -367,14 +377,15 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
         val args = invoke.parseArgs(ImportProfileCookiesArgs::class.java)
         activity.runOnUiThread {
             try {
-                if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                    invoke.reject("系统 WebView 不支持 MULTI_PROFILE")
-                    return@runOnUiThread
-                }
                 // 新账号 profile 可能还没创建（没打开过页面），getProfile 会返回 null
                 // 导致导入必失败；导入必须 getOrCreateProfile 先建隔离存储。
+                // 兼容模式无隔离存储，导入共享资料 CookieManager。
                 val cookieManager = runCatching {
-                    ProfileStore.getInstance().getOrCreateProfile(args.uuid).cookieManager
+                    if (multiProfileSupported()) {
+                        ProfileStore.getInstance().getOrCreateProfile(args.uuid).cookieManager
+                    } else {
+                        CookieManager.getInstance()
+                    }
                 }.getOrNull()
                 if (cookieManager == null) {
                     invoke.reject("无法访问该账号的隔离 Cookie 存储")
@@ -414,11 +425,7 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
         val args = invoke.parseArgs(ExportProfileCookiesArgs::class.java)
         activity.runOnUiThread {
             try {
-                if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                    invoke.reject("系统 WebView 不支持 MULTI_PROFILE")
-                    return@runOnUiThread
-                }
-                val cookieManager = ProfileStore.getInstance().getProfile(args.uuid)?.cookieManager
+                val cookieManager = cookieManagerFor(args.uuid)
                 val arr = JSArray()
                 if (cookieManager != null) {
                     val seen = HashSet<String>()

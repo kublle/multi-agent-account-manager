@@ -16,6 +16,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 
 internal object RecentAccountPages : ComponentCallbacks2 {
     private const val MAX_ACCOUNT_PAGES = 1
@@ -53,7 +54,8 @@ internal object RecentAccountPages : ComponentCallbacks2 {
         val entryHost = Uri.parse(spec.entryUrl).host ?: return false
         return AccountSessionCoordinator.hostMatchesAllowed(uri, listOf(entryHost)) &&
             AccountSessionCoordinator.hostMatchesAllowed(uri, spec.allowedHosts) &&
-            runCatching { WebViewCompat.getProfile(view).name == spec.uuid }.getOrDefault(false)
+            (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) ||
+                runCatching { WebViewCompat.getProfile(view).name == spec.uuid }.getOrDefault(false))
     }
 
     fun take(context: Context, spec: AndroidAccountSessionSpec): WebView? {

@@ -24,6 +24,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.DownloadListener
 import android.webkit.JavascriptInterface
 import android.webkit.MimeTypeMap
@@ -1011,17 +1012,70 @@ class AccountWebActivity : AppCompatActivity() {
         if (mainInputEnabled) currentSpec?.let(::startIdentityProbeLoop)
     }
 
+    // 兼容模式：不支持 MULTI_PROFILE（鸿蒙/旧 WebView）时共享默认资料，
+    // 跳过 Profile 绑定与归属核验，账号照常登录使用。
+    private fun multiProfileSupported(): Boolean =
+        WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+
+    private fun profileMatches(view: WebView, uuid: String): Boolean =
+        !multiProfileSupported() ||
+            runCatching { WebViewCompat.getProfile(view).name == uuid }.getOrDefault(false)
+
+    private fun cookieManagerFor(view: WebView): CookieManager =
+        if (multiProfileSupported()) {
+            WebViewCompat.getProfile(view).cookieManager
+        } else {
+            CookieManager.getInstance()
+        }
+
     private fun flushProfileCookies(view: WebView?) {
         // 登录态及时落盘，进程被杀后账号不退出
         if (view == null) return
-        runCatching {
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                WebViewCompat.getProfile(view).cookieManager.flush()
+        runCatching { cookieManagerFor(view).flush() }
+    }
+
+    // 鸿蒙兼容模式：离开页面时把 Cookie 与 localStorage 存入该账号保险库。
+    private fun captureCompatVault() {
+        if (!CompatCookieVault.isCompatMode()) return
+        val spec = currentSpec ?: return
+        CompatCookieVault.saveCurrent(this, spec.providerId, spec.uuid, spec.entryUrl, spec.allowedHosts)
+        val view = mainWebView ?: return
+        val url = view.url ?: return
+        val uri = Uri.parse(url)
+        val origin = "${uri.scheme}://${uri.host}" 
+        view.evaluateJavascript(
+            "(function(){try{var o={};for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);o[k]=localStorage.getItem(k);}return JSON.stringify(o);}catch(e){return '';}})()",
+        ) { raw ->
+            val decoded = runCatching {
+                org.json.JSONArray("[$raw]").optString(0, "")
+            }.getOrDefault("")
+            if (decoded.isNotBlank() && decoded != "{}") {
+                CompatCookieVault.saveLocalStorage(this, spec.uuid, origin, decoded)
             }
         }
     }
 
+    private val compatRestoredOrigins = mutableSetOf<String>()
+
+    // 鸿蒙兼容模式：页面加载后恢复该账号 localStorage 并刷新一次。
+    private fun restoreCompatLocalStorage(view: WebView, spec: AndroidAccountSessionSpec, url: String?) {
+        if (!CompatCookieVault.isCompatMode() || url.isNullOrBlank()) return
+        val uri = Uri.parse(url)
+        val origin = "${uri.scheme}://${uri.host}"
+        val flag = "${spec.uuid}@$origin"
+        if (flag in compatRestoredOrigins) return
+        val stored = CompatCookieVault.localStorageFor(this, spec.uuid, origin) ?: return
+        compatRestoredOrigins.add(flag)
+        val script = "(function(){try{var o=$stored;var changed=false;" +
+            "for(var k in o){if(localStorage.getItem(k)!==o[k]){localStorage.setItem(k,o[k]);changed=true;}}" +
+            "return changed?'1':'0';}catch(e){return '0';}})()"
+        view.evaluateJavascript(script) { raw ->
+            if (raw != null && raw.contains('1')) view.reload()
+        }
+    }
+
     override fun onPause() {
+        captureCompatVault()
         flushProfileCookies(mainWebView)
         flushProfileCookies(popupWebView)
         stopIdentityProbeLoop()
@@ -1326,17 +1380,7 @@ class AccountWebActivity : AppCompatActivity() {
         headerTitleView.text = "正在核验会话…"
         loadingView.visibility = View.VISIBLE
 
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-            AccountSessionCoordinator.emitSessionFailed(
-                spec.switchSeq,
-                spec.viewInstanceId,
-                "设备系统 WebView 不支持 MULTI_PROFILE",
-            )
-            closingFromManager = true
-            finish()
-            return
-        }
-
+        // 兼容模式提示已由管理页 notice 明示；此处不拦截打开。
         // v0.3.1 同步账号打开崩溃修复：WebView 构造/Profile 绑定/配置/挂载/加载
         // 全程包在 try 里。旧代码只包 Profile 绑定，构造或配置抛异常（如同步账号
         // 的 profile 目录异常）会直接崩掉应用；现在统一回收并回管理页报错。
@@ -1345,9 +1389,8 @@ class AccountWebActivity : AppCompatActivity() {
         try {
         val wv = cached ?: WebView(MutableContextWrapper(applicationContext))
         pendingWebView = wv
-        if (cached == null) WebViewCompat.setProfile(wv, spec.uuid)
-        val actualProfile = WebViewCompat.getProfile(wv).name
-        if (actualProfile != spec.uuid) {
+        if (cached == null && multiProfileSupported()) WebViewCompat.setProfile(wv, spec.uuid)
+        if (!profileMatches(wv, spec.uuid)) {
             wv.destroy()
             AccountSessionCoordinator.emitSessionFailed(
                 spec.switchSeq,
@@ -1417,13 +1460,8 @@ class AccountWebActivity : AppCompatActivity() {
 
             override fun onPageCommitVisible(view: WebView, url: String) {
                 if (!ownsMainView(view, spec)) return
-                val boundName = try {
-                    WebViewCompat.getProfile(view).name
-                } catch (ignored: Throwable) {
-                    ""
-                }
                 val uri = Uri.parse(url)
-                if (boundName != spec.uuid) {
+                if (!profileMatches(view, spec.uuid)) {
                     AccountSessionCoordinator.emitSessionFailed(
                         spec.switchSeq,
                         spec.viewInstanceId,
@@ -1451,6 +1489,7 @@ class AccountWebActivity : AppCompatActivity() {
                 if (!ownsMainView(view, spec)) return
                 // 前台登录落盘：每页加载完立刻 flush，登录跳转后进程被杀也不丢 cookie。
                 flushProfileCookies(view)
+                restoreCompatLocalStorage(view, spec, url)
                 runCatching { view.evaluateJavascript(AppBannerGuardScript.SCRIPT, null) }
                 val runnable = identityProbeRunnable
                 if (runnable != null && mainInputEnabled &&
@@ -1573,8 +1612,8 @@ class AccountWebActivity : AppCompatActivity() {
     ): Boolean {
         val popup = WebView(this)
         try {
-            WebViewCompat.setProfile(popup, spec.uuid)
-            if (WebViewCompat.getProfile(popup).name != spec.uuid) {
+            if (multiProfileSupported()) WebViewCompat.setProfile(popup, spec.uuid)
+            if (!profileMatches(popup, spec.uuid)) {
                 popup.destroy()
                 return false
             }
@@ -1633,13 +1672,8 @@ class AccountWebActivity : AppCompatActivity() {
                 if (url == "about:blank") {
                     return
                 }
-                val boundName = try {
-                    WebViewCompat.getProfile(view).name
-                } catch (ignored: Throwable) {
-                    ""
-                }
                 val uri = Uri.parse(url)
-                if (boundName != spec.uuid ||
+                if (!profileMatches(view, spec.uuid) ||
                     !(AccountSessionCoordinator.hostMatchesAllowed(uri, spec.allowedHosts) ||
                         AccountSessionCoordinator.isAuthHost(uri))
                 ) {
@@ -1920,7 +1954,7 @@ class AccountWebActivity : AppCompatActivity() {
         isPopup: Boolean,
     ) {
         runCatching {
-            val cm = WebViewCompat.getProfile(wv).cookieManager
+            val cm = cookieManagerFor(wv)
             cm.setAcceptCookie(true)
             cm.setAcceptThirdPartyCookies(wv, true)
         }
@@ -2067,9 +2101,7 @@ class AccountWebActivity : AppCompatActivity() {
                 val guessed = parseContentDispositionFilename(contentDisposition)
                     ?: runCatching { URLUtil.guessFileName(url, contentDisposition, mimeType) }.getOrNull()
                 val initialName = sanitizeDownloadFilename(guessed, mimeType)
-                val profileCookies = runCatching {
-                    WebViewCompat.getProfile(view).cookieManager
-                }.getOrNull()
+                val profileCookies = runCatching { cookieManagerFor(view) }.getOrNull()
                 val refererUrl = view.url
                 val effectiveUa = userAgent?.takeIf { it.isNotBlank() } ?: view.settings.userAgentString
                 startHttpDownload(

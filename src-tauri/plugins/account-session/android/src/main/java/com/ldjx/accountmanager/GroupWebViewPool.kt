@@ -10,6 +10,7 @@ import android.os.SystemClock
 import android.view.View
 import android.view.MotionEvent
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -63,6 +64,9 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
     }
 
     private val pool = ConcurrentHashMap<String, Entry>()
+    // 鸿蒙兼容模式：共享 Cookie jar 下群聊串行执行，切换账号时换保险库，
+    // 保证同平台多账号不串号（代价是不能真并行）。
+    private val compatLock = Semaphore(1)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newCachedThreadPool()
 
@@ -98,6 +102,8 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
         runCatching {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
                 WebViewCompat.getProfile(view).cookieManager.flush()
+            } else {
+                CookieManager.getInstance().flush()
             }
         }
     }
@@ -197,12 +203,24 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
     ) {
         registerTrimCallbacks(activity)
         ioExecutor.execute {
+          val compat = CompatCookieVault.isCompatMode()
+          var compatHeld = false
           try {
+            if (compat) {
+                compatHeld = compatLock.tryAcquire(timeoutMs, TimeUnit.MILLISECONDS)
+                if (!compatHeld) {
+                    callback(null, null, "兼容模式下群聊串行处理中，请稍后重试")
+                    return@execute
+                }
+                runOnMainSync {
+                    CompatCookieVault.activate(activity, providerId, uuid, entryUrl, allowedHosts)
+                }
+            }
             val k = key(providerId, uuid)
             val entry = pool[k] ?: run {
                 val created = createEntry(activity, uuid)
                 if (created == null) {
-                    callback(null, null, "创建后台 WebView 失败（设备可能不支持 MULTI_PROFILE）")
+                    callback(null, null, "创建后台 WebView 失败，请重试")
                     return@execute
                 }
                 val prev = pool.putIfAbsent(k, created)
@@ -282,6 +300,13 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
           } catch (t: Throwable) {
             // 池创建/锁等待等异常也不能让回调悬空或冒泡崩溃
             callback(null, null, "后台 WebView 执行失败: ${t.message ?: t.javaClass.simpleName}")
+          } finally {
+            if (compatHeld) {
+                runOnMainSync {
+                    CompatCookieVault.saveCurrent(activity, providerId, uuid, entryUrl, allowedHosts)
+                }
+                compatLock.release()
+            }
           }
         }
     }
@@ -312,7 +337,7 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun createEntry(activity: Activity, uuid: String): Entry? {
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return null
+        // 兼容模式：共享资料后台页照常创建（同平台多账号串号已在管理页明示）。
         val latch = java.util.concurrent.CountDownLatch(1)
         var created: Entry? = null
         val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -320,15 +345,20 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
             if (cancelled.get()) { latch.countDown(); return@post }
             try {
                 val wv = WebView(MutableContextWrapper(activity.applicationContext))
-                WebViewCompat.setProfile(wv, uuid)
-                if (WebViewCompat.getProfile(wv).name != uuid) {
+                val multiProfile = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+                if (multiProfile) WebViewCompat.setProfile(wv, uuid)
+                if (multiProfile && WebViewCompat.getProfile(wv).name != uuid) {
                     wv.destroy()
                     latch.countDown()
                     return@post
                 }
                 (wv.context as MutableContextWrapper).baseContext = activity
                 runCatching {
-                    val cm = WebViewCompat.getProfile(wv).cookieManager
+                    val cm = if (multiProfile) {
+                        WebViewCompat.getProfile(wv).cookieManager
+                    } else {
+                        CookieManager.getInstance()
+                    }
                     cm.setAcceptCookie(true)
                     cm.setAcceptThirdPartyCookies(wv, true)
                 }
