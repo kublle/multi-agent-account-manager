@@ -519,6 +519,8 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
       if (!node || typeof node !== 'object') return null;
       const harkRes = mapHarkSub(node);
       if (harkRes) return harkRes;
+      const platRes = mapPlatformQuota(node);
+      if (platRes) return platRes;
       const s = (node.subscription && typeof node.subscription === 'object' && node.subscription.usage)
         ? node.subscription
         : node;
@@ -594,6 +596,44 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
         extraSubtext,
         extraUsedPercent
       };
+    };
+
+    const mapPlatformQuota = (node) => {
+      if (!node || typeof node !== 'object') return null;
+      const host = (location.hostname || '').toLowerCase();
+      // Claude 用量: {five_hour:{utilization,resets_at}, seven_day:{...}}
+      if (host.endsWith('claude.ai') && node.five_hour && typeof node.five_hour.utilization === 'number') {
+        const fh = Math.max(0, Math.min(100, Math.round(node.five_hour.utilization)));
+        const sd = node.seven_day && typeof node.seven_day.utilization === 'number'
+          ? Math.max(0, Math.min(100, Math.round(node.seven_day.utilization))) : null;
+        return { planLabel: 'Claude · 5小时', planValue: '已使用 ' + fh + '%',
+          planSubtext: node.five_hour.resets_at ? ('重置 ' + new Date(node.five_hour.resets_at).toLocaleString()) : null,
+          planUsedPercent: fh,
+          extraLabel: sd !== null ? '每周上限' : null,
+          extraValue: sd !== null ? ('已使用 ' + sd + '%') : null,
+          extraSubtext: node.seven_day && node.seven_day.resets_at ? ('重置 ' + new Date(node.seven_day.resets_at).toLocaleDateString()) : null,
+          extraUsedPercent: sd };
+      }
+      // ChatGPT 套餐: account.plan_type / planType
+      const acct = (node.account && typeof node.account === 'object') ? node.account : node;
+      const planType = acct.plan_type || acct.planType;
+      if (host.endsWith('chatgpt.com') && typeof planType === 'string' && planType) {
+        const label = { free: '免费版', plus: 'Plus', pro: 'Pro', team: 'Team', enterprise: 'Enterprise', go: 'Go' }[planType.toLowerCase()] || planType;
+        return { planLabel: 'ChatGPT · ' + label, planValue: label === '免费版' ? '免费额度' : '订阅生效',
+          planSubtext: null, planUsedPercent: null, extraLabel: null, extraValue: null, extraSubtext: null, extraUsedPercent: null };
+      }
+      // 通用积分（WorkBuddy/星辰/Today/豆包等）: 剩余积分/点数
+      const pts = node.remaining_points ?? node.points_balance ?? node.point_balance ?? node.remainingPoints
+        ?? node.integral_balance ?? node.remaining_integral ?? node.score_balance ?? node.credit_points
+        ?? node.remaining_score ?? node.available_points ?? node.availablePoints;
+      if (typeof pts === 'number' && Number.isFinite(pts)) {
+        const tot = node.total_points ?? node.points_total ?? node.total_integral ?? node.totalPoints;
+        const usedPct = (typeof tot === 'number' && tot > 0)
+          ? Math.max(0, Math.min(100, Math.round(((tot - pts) / tot) * 100))) : null;
+        return { planLabel: '积分额度', planValue: '剩余 ' + pts + ' 积分', planSubtext: null,
+          planUsedPercent: usedPct, extraLabel: null, extraValue: null, extraSubtext: null, extraUsedPercent: null };
+      }
+      return null;
     };
     window.__maamMapSub = mapSub;
     window.__maamSaveDetail = saveDetail;
@@ -1022,7 +1062,7 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
           recordApiName(nm[1]);
         }
       }
-      if (!/percent_used|percentUsed|quota_status|quotaStatus|usage_row_value_label|usageRowValueLabel|topup_balance|topupBalance|remaining_credits|credit_balance|out_of_credits|UNLIMITED|email|credits|allowance|balance|usage|tokens|billing|subscription|harkTokens|dailyLimit|dailyUsed|poolLimit|poolUsed|dailyResetsAt|poolResetsAt|meters|displayName|display_name/i.test(txt)) return;
+      if (!/percent_used|percentUsed|quota_status|quotaStatus|usage_row_value_label|usageRowValueLabel|topup_balance|topupBalance|remaining_credits|credit_balance|out_of_credits|UNLIMITED|email|credits|allowance|balance|usage|tokens|billing|subscription|harkTokens|dailyLimit|dailyUsed|poolLimit|poolUsed|dailyResetsAt|poolResetsAt|meters|points|integral|plan_type|planType|utilization|five_hour|displayName|display_name/i.test(txt)) return;
       try {
         inspectNode(JSON.parse(txt), 0, false);
         return;
@@ -1038,7 +1078,7 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
         }
       }
     };
-    if (isPrimaryHost) {
+    if (true) {
       if (typeof origFetch === 'function') {
         window.fetch = function(...args) {
           const reqUrl = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
@@ -1048,7 +1088,7 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
               let reqPath = null;
               try {
                 const parsedUrl = new URL(reqUrl || '', location.origin);
-                if (parsedUrl.origin === location.origin && parsedUrl.pathname.startsWith('/api/')) {
+                if (parsedUrl.origin === location.origin && (parsedUrl.pathname.startsWith('/api/') || parsedUrl.pathname.startsWith('/backend-api/') || parsedUrl.pathname.startsWith('/rest/'))) {
                   reqPath = parsedUrl.pathname;
                 }
               } catch (_) {}
@@ -1061,7 +1101,7 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
                 reqPath !== '/api/metaconfig/exposure_sessionless' &&
                 !reqPath.startsWith('/api/marketing/')
               ) {
-                if (res.status === 401) {
+                if (res.status === 401 && isPrimaryHost) {
                   markAuthInvalid('http_401');
                 } else if (res.status === 403 && initHost.endsWith('muse.ai')) {
                   if (reqPath === '/api/auth/check') {
@@ -1225,6 +1265,32 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
         }, 1200);
       }
     }
+
+    // 主动额度探测: 已知接口直接拉（失败静默，钩子扫描兜底）
+    const probeQuota = async () => {
+      try {
+        const host = (location.hostname || '').toLowerCase();
+        const getJson = async (url) => {
+          const r = await origFetch.call(window, url, { credentials: 'include', headers: { accept: 'application/json' } });
+          if (!r.ok) return null;
+          return await r.json().catch(() => null);
+        };
+        if (host.endsWith('chatgpt.com')) {
+          const d = await getJson('/backend-api/accounts/check/v4-2023-04-27');
+          if (d) inspectNode(d, 0, false);
+        } else if (host.endsWith('claude.ai')) {
+          const orgs = await getJson('/api/organizations');
+          const uuid = Array.isArray(orgs) && orgs[0] && orgs[0].uuid;
+          if (uuid) {
+            const u = await getJson('/api/organizations/' + uuid + '/usage');
+            if (u) inspectNode(u, 0, false);
+          }
+        }
+      } catch (_) {}
+    };
+    window.__maamProbeQuota = probeQuota;
+    setTimeout(probeQuota, 4000);
+    setInterval(probeQuota, 300000);
     const capture = (el) => {
       if (!el || typeof el.value !== 'string') return;
       const v = el.value.trim();

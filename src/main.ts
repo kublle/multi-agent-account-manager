@@ -75,7 +75,7 @@ const PLATFORM_PRESETS: Array<{ id: string; label: string; entryUrl: string }> =
 
 // Muse/Hark 有额度接口、小豆走原生额度同步（quotaText 直接透传显示）；
 // 其余平台识别不了额度，卡片显示“额度未识别”，不能一直转圈，也不能写成无额度。
-const QUOTA_PROVIDER_IDS = new Set(["muse", "hark", "xiaodou"]);
+const QUOTA_PROVIDER_IDS = new Set(["muse", "hark", "xiaodou", "chatgpt", "claude", "workbuddy", "xingchen", "todayai", "doubao", "grok"]);
 const quotaSyncSince = new Map<string, number>();
 const QUOTA_SYNC_TIMEOUT_MS = 30000;
 
