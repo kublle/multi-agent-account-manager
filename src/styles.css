@@ -4481,6 +4481,9 @@ body,
 .online-agent-main strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .online-agent-main small { color: var(--text-sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .online-agent-status { color: var(--online); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.online-agent-dot.is-offline { background: #64748b; box-shadow: none !important; }
+.online-agent-row.is-offline { opacity: .62; }
+.online-agent-status.is-offline { color: #94a3b8; }
 
 /* 爹地 2026-12-14：群聊输入框上方整理——模式一行小胶囊、队长同行、点名一行横滑 */
 .mobile-shell .group-composer{gap:6px;padding:7px 10px 9px}

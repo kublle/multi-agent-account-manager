@@ -70,7 +70,6 @@ const PLATFORM_PRESETS: Array<{ id: string; label: string; entryUrl: string }> =
   { id: "gemini", label: "Gemini", entryUrl: "https://gemini.google.com/" },
   { id: "claude", label: "Claude", entryUrl: "https://claude.ai/" },
   { id: "xingchen", label: "星辰超级智能体", entryUrl: "https://agent.teleai.com.cn/teleagent" },
-  { id: "codex", label: "Codex", entryUrl: "https://chatgpt.com/codex" },
   { id: "__custom__", label: "自定义网址", entryUrl: "" },
 ];
 
@@ -106,7 +105,7 @@ function topProviderOptions(snapshot: ManagerSnapshot): Array<{ id: string; labe
     };
   });
   for (const p of snapshot.providers) {
-    if (!PLATFORM_PRESETS.some((preset) => preset.id === canonicalProviderId(p.id))) {
+    if (canonicalProviderId(p.id) !== "codex" && !PLATFORM_PRESETS.some((preset) => preset.id === canonicalProviderId(p.id))) {
       options.push({ id: p.id, label: p.name, added: true });
     }
   }
@@ -212,7 +211,6 @@ const PROVIDER_LOGOS: Record<string, ProviderLogoSpec> = {
   gemini: { src: PROVIDER_LOGO_DATA["gemini"], fullBleed: false },
   claude: { src: PROVIDER_LOGO_DATA["claude"], fullBleed: true },
   xingchen: { src: PROVIDER_LOGO_DATA["xingchen"], fullBleed: true },
-  codex: { src: PROVIDER_LOGO_DATA["codex"], fullBleed: true },
 };
 
 const GROUP_SKILL_PRESETS: Array<Omit<GroupSharedSkill, "id" | "enabled">> = [
@@ -277,15 +275,6 @@ const EXTERNAL_AGENT_PRESETS: Array<{
     model: "",
     command: "claude",
     args: "-p",
-  },
-  {
-    label: "Codex CLI",
-    kind: "local_cli",
-    name: "Codex-CLI",
-    baseUrl: "",
-    model: "",
-    command: "codex",
-    args: "exec {prompt}",
   },
 ];
 
@@ -1495,14 +1484,22 @@ function formatGroupPickerHint(
     : `支持网页账号与 接口 / 本地命令混合协同（已选 ${selectedCount}/30）。`;
 }
 
-function onlineAgentEntries(state: ManagerSnapshot): Array<{ name: string; platform: string; status: string; providerId?: string; uuid?: string; externalId?: string }> {
+type AgentEntry = { name: string; platform: string; status: string; online: boolean; providerId?: string; uuid?: string; externalId?: string };
+function agentDisplayName(state: ManagerSnapshot, a: AccountRecord): string {
+  const platform = state.providers.find((p) => canonicalProviderId(p.id) === canonicalProviderId(a.providerId))?.name ?? a.providerId;
+  // 已登录就解除“待登录账号”字样：探针还没抓到昵称时先显示平台名，绝不待登录+已登录同框
+  if (a.authState === "authenticated" && (a.alias === "待登录账号" || a.alias === "已登录账号")) return platform;
+  return a.alias;
+}
+function onlineAgentEntries(state: ManagerSnapshot): AgentEntry[] {
   const web = state.accounts
-    // 爹地要求：在线列表只显示能正常在线的——已确认登录且页面无异常，未确认/加载中/异常都不算
-    .filter((a) => a.authState === "authenticated" && !findAccountPageError(state, a))
+    // 爹爹要求：全体在线实时检测——只有已确认登录且页面无异常才算在线；Codex 平台已删
+    .filter((a) => canonicalProviderId(a.providerId) !== "codex" && a.authState === "authenticated" && !findAccountPageError(state, a))
     .map((a) => ({
-      name: a.alias,
+      name: agentDisplayName(state, a),
       platform: state.providers.find((p) => canonicalProviderId(p.id) === canonicalProviderId(a.providerId))?.name ?? a.providerId,
-      status: a.authState === "authenticated" ? "已登录" : "在线",
+      status: "已登录",
+      online: true,
       providerId: a.providerId,
       uuid: a.uuid,
     }));
@@ -1512,27 +1509,43 @@ function onlineAgentEntries(state: ManagerSnapshot): Array<{ name: string; platf
     name: e.name,
     platform: e.kind === "openai_api" ? "接口智能体" : "本地智能体",
     status: "已配置",
+    online: true,
     externalId: e.id,
   }));
   return [...web, ...external];
+}
+
+function offlineAgentEntries(state: ManagerSnapshot): AgentEntry[] {
+  return state.accounts
+    .filter((a) => canonicalProviderId(a.providerId) !== "codex" && !(a.authState === "authenticated" && !findAccountPageError(state, a)))
+    .map((a) => ({
+      name: a.alias === "已登录账号" ? "待登录账号" : a.alias,
+      platform: state.providers.find((p) => canonicalProviderId(p.id) === canonicalProviderId(a.providerId))?.name ?? a.providerId,
+      status: a.authState === "logged_out" ? "未登录 · 不在线" : "检测中 · 不在线",
+      online: false,
+      providerId: a.providerId,
+      uuid: a.uuid,
+    }));
 }
 
 function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
   const platform = state.platform;
   if (modal.kind === "none") return "";
   if (modal.kind === "online-agents") {
-    const entries = onlineAgentEntries(state);
+    const entries = [...onlineAgentEntries(state), ...offlineAgentEntries(state)];
+    const onlineCount = entries.filter((e) => e.online).length;
     return `
       <div class="${modalOverlayClass()}" role="dialog" aria-modal="true" aria-label="在线智能体列表">
         <div class="modal-card online-agents-card">
-          <div class="modal-title">在线智能体（${entries.length}）</div>
+          <div class="modal-title">全体在线 ${onlineCount} · 不在线 ${entries.length - onlineCount}</div>
+          <div class="modal-hint">实时检测中，没登录的显示不在线；登录后自动解除待登录字样。</div>
           <div class="online-agent-list">
             ${entries.length ? entries.map((e) => `
-              <button class="online-agent-row online-agent-enter" type="button" ${e.providerId && e.uuid ? `data-online-provider="${escapeHtml(e.providerId)}" data-online-uuid="${escapeHtml(e.uuid)}"` : `data-online-external="${escapeHtml(e.externalId ?? "")}"`} aria-label="进入 ${escapeHtml(e.name)}">
-                <span class="online-agent-dot" aria-hidden="true"></span>
+              <button class="online-agent-row online-agent-enter${e.online ? "" : " is-offline"}" type="button" ${e.providerId && e.uuid ? `data-online-provider="${escapeHtml(e.providerId)}" data-online-uuid="${escapeHtml(e.uuid)}"` : `data-online-external="${escapeHtml(e.externalId ?? "")}"`} aria-label="进入 ${escapeHtml(e.name)}">
+                <span class="online-agent-dot${e.online ? "" : " is-offline"}" aria-hidden="true"></span>
                 <span class="online-agent-main"><strong>${escapeHtml(e.name)}</strong><small>${escapeHtml(e.platform)} · 点击进入</small></span>
-                <span class="online-agent-status">${escapeHtml(e.status)} ›</span>
-              </button>`).join("") : `<div class="modal-hint">当前没有在线账号，请先添加并登录智能体。</div>`}
+                <span class="online-agent-status${e.online ? "" : " is-offline"}">${escapeHtml(e.status)} ›</span>
+              </button>`).join("") : `<div class="modal-hint">当前没有账号，请先添加并登录智能体。</div>`}
           </div>
           <div class="modal-footer"><button id="modal-cancel-btn" class="btn primary" type="button">关闭</button></div>
         </div>
@@ -3883,6 +3896,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document.querySelector("#mobile-online-agents-btn")?.addEventListener("click", async () => {
     await setModal({ kind: "online-agents" });
+    // 打开全体在线立即实时探测一轮，登录/未登录状态随探针结果自动调整
+    void callCommand("trigger_quota_sync").catch(() => {});
   });
 
   document.querySelectorAll<HTMLElement>("[data-online-provider]").forEach((btn) => {

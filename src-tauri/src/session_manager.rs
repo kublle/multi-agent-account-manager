@@ -7274,8 +7274,7 @@ impl SessionManager {
     {
       let _ = isolate_same_proxy;
       // 安卓此前这里是空转：手动同步/周期同步什么都不做，额度永远不更新。
-      // 现在：小豆走原生额度接口（便宜，周期也跑）；手动同步（force）时
-      // 其余账号再逐个走后台探针路径。全部后台串行，不阻塞调用方。
+      // 现在：小豆走原生额度接口（便宜，周期也跑）；周期/手动都逐个走后台探针路径实时检测登录态。全部后台串行，不阻塞调用方。
       let account_keys: Vec<AccountKey> = {
         let locked = self.inner.lock().await;
         locked
@@ -7294,7 +7293,7 @@ impl SessionManager {
         for key in account_keys {
           if key.provider_id.is_xiaodou() {
             mgr.sync_xiaodou_quota_once(&app_handle, &key).await;
-          } else if force {
+          } else {
             #[cfg(target_os = "android")]
             mgr
               .sync_android_account_quota_probe(&app_handle, &key)
@@ -10310,6 +10309,9 @@ impl SessionManager {
           target.auto_alias = false;
           changed = true;
         }
+      } else if soft_identity_opt.is_none() && target.alias == "待登录账号" {
+        target.alias = "已登录账号".to_string();
+        changed = true;
       } else if let Some(raw_soft) = soft_identity_opt {
         let cleaned = raw_soft.trim();
         if !cleaned.is_empty() && cleaned.len() <= 80 {
@@ -12843,10 +12845,20 @@ impl SessionManager {
       else {
         return;
       };
-      if acc.auth_state == state {
+      let alias_fix = acc.auto_alias
+        && ((state == AuthState::Authenticated && acc.alias == "待登录账号")
+          || (state == AuthState::LoggedOut && acc.alias == "已登录账号"));
+      if acc.auth_state == state && !alias_fix {
         return;
       }
       acc.auth_state = state;
+      if alias_fix {
+        acc.alias = if state == AuthState::Authenticated {
+          "已登录账号".to_string()
+        } else {
+          "待登录账号".to_string()
+        };
+      }
       if state == AuthState::LoggedOut {
         acc.quota_text = None;
         acc.quota_percent = None;
@@ -12867,6 +12879,7 @@ impl SessionManager {
     &self,
     app: &AppHandle,
     member_key: &AccountKey,
+    identity: Option<String>,
     quota_text: Option<String>,
     quota_percent: Option<u8>,
     quota_detail: Option<QuotaDetail>,
@@ -12885,6 +12898,19 @@ impl SessionManager {
       if acc.auth_state != AuthState::Authenticated {
         acc.auth_state = AuthState::Authenticated;
         changed = true;
+      }
+      // 登录了马上解除“待登录账号”：有昵称用昵称，没有先用“已登录账号”
+      if acc.auto_alias && (acc.alias == "待登录账号" || acc.alias == "已登录账号") {
+        let next = identity
+          .as_deref()
+          .map(|v| v.trim())
+          .filter(|v| !v.is_empty() && v.len() <= 80)
+          .map(|v| v.to_string())
+          .unwrap_or_else(|| "已登录账号".to_string());
+        if acc.alias != next {
+          acc.alias = next;
+          changed = true;
+        }
       }
       changed |= apply_quota_fields(acc, quota_text, quota_percent, quota_detail);
       if !changed {
@@ -12927,6 +12953,7 @@ impl SessionManager {
           .apply_account_quota_sync(
             app,
             member_key,
+            None,
             status.quota_text,
             status.quota_percent,
             status.quota_detail,
@@ -12942,9 +12969,9 @@ impl SessionManager {
     }
   }
 
-  /// 安卓后台探针额度同步：经后台 WebView 池跑身份/额度探针。
-  /// 只在探针确认已登录时回写额度/登录态；探针说未登录不采信
-  /// （后台页可能还没加载完，误判会把成员清出群聊）。
+  /// 安卓后台探针：经后台 WebView 池跑身份探针实时检测登录态。
+  /// 已登录回写额度+解除待登录字样；未登录需连续两次探针确认才降为不在线
+  /// （防后台页没加载完误判），成员本身绝不因此被清出群聊。
   #[cfg(target_os = "android")]
   async fn sync_android_account_quota_probe(
     self: &Arc<Self>,
@@ -12974,6 +13001,7 @@ impl SessionManager {
       "{BACKGROUND_RAF_INIT_JS};\n{net};\n{IDENTITY_PROBE_JS}",
       net = crate::site_adapters::NET_HOOK_INIT_JS
     );
+    let mut logged_out_hits = 0u32;
     for attempt in 0..4 {
       if attempt > 0 {
         tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
@@ -13020,10 +13048,22 @@ impl SessionManager {
           .filter(|v| !v.is_null())
           .and_then(|v| serde_json::from_value::<QuotaDetail>(v.clone()).ok())
           .filter(|d| !d.plan_label.trim().is_empty() || !d.plan_value.trim().is_empty());
+        let identity = ["displayName", "email", "typed"]
+          .iter()
+          .find_map(|k| val.get(k).and_then(|v| v.as_str()).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()));
         self
-          .apply_account_quota_sync(app, member_key, quota_text, quota_pct, quota_detail)
+          .apply_account_quota_sync(app, member_key, identity, quota_text, quota_pct, quota_detail)
           .await;
         return;
+      }
+      if val.get("loggedOut").and_then(|v| v.as_bool()).unwrap_or(false) {
+        logged_out_hits += 1;
+        if logged_out_hits >= 2 {
+          self
+            .apply_group_turn_auth_state(app, member_key, AuthState::LoggedOut)
+            .await;
+          return;
+        }
       }
     }
   }
@@ -14884,6 +14924,7 @@ impl SessionManager {
             .apply_account_quota_sync(
               &app_quota,
               &key_quota,
+              None,
               status.quota_text,
               status.quota_percent,
               status.quota_detail,
