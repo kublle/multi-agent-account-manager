@@ -557,6 +557,32 @@ pub fn preset_provider_specs() -> Vec<ProviderSpec> {
             &["teleai.com.cn", "189.cn", "chinatelecom.com.cn"],
         ),
         mk(
+            "yuanbao",
+            "腾讯元宝",
+            "https://yuanbao.tencent.com/",
+            &["yuanbao.tencent.com", "tencent.com", "qq.com", "weixin.qq.com"],
+        ),
+        mk(
+            "tiangong",
+            "天工智能体",
+            "https://www.tiangong.cn/",
+            &["tiangong.cn", "skywork.ai"],
+        ),
+        // Qoder 是桌面 IDE/智能体平台，网页入口为官网登录；群聊抓取走通用适配。
+        mk(
+            "qoder",
+            "Qoder",
+            "https://qoder.com/",
+            &["qoder.com", "qoder.cn", "aliyun.com", "github.com", "accounts.google.com"],
+        ),
+        // Tabbit 是桌面 AI 浏览器，国内版官网 tabbit.com；网页入口为官网登录。
+        mk(
+            "tabbit",
+            "Tabbit",
+            "https://www.tabbit.com/",
+            &["tabbit.com", "tabbit.ai", "meituan.com"],
+        ),
+        mk(
             "doubao",
             "豆包 Doubao",
             "https://www.doubao.com/chat/",
@@ -627,6 +653,10 @@ mod tests {
             "dsh",
             "workbuddy",
             "todayai",
+            "yuanbao",
+            "tiangong",
+            "qoder",
+            "tabbit",
         ] {
             let spec = resolve_provider(&ProviderId::from_slug(id))
                 .unwrap_or_else(|| panic!("平台 {id} 缺服务配置"));
@@ -681,6 +711,10 @@ mod tests {
             "xingchen",
             "workbuddy",
             "todayai",
+            "yuanbao",
+            "tiangong",
+            "qoder",
+            "tabbit",
         ] {
             let spec = resolve_provider(&ProviderId::from_slug(id)).unwrap();
             assert!(!spec.info.entry_url.is_empty(), "平台 {id} 缺入口网址");

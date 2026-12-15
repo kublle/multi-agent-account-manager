@@ -70,6 +70,10 @@ const PLATFORM_PRESETS: Array<{ id: string; label: string; entryUrl: string }> =
   { id: "gemini", label: "Gemini", entryUrl: "https://gemini.google.com/" },
   { id: "claude", label: "Claude", entryUrl: "https://claude.ai/" },
   { id: "xingchen", label: "星辰超级智能体", entryUrl: "https://agent.teleai.com.cn/teleagent" },
+  { id: "yuanbao", label: "腾讯元宝", entryUrl: "https://yuanbao.tencent.com/" },
+  { id: "tiangong", label: "天工智能体", entryUrl: "https://www.tiangong.cn/" },
+  { id: "qoder", label: "Qoder", entryUrl: "https://qoder.com/" },
+  { id: "tabbit", label: "Tabbit", entryUrl: "https://www.tabbit.com/" },
   { id: "__custom__", label: "自定义网址", entryUrl: "" },
 ];
 
@@ -211,6 +215,10 @@ const PROVIDER_LOGOS: Record<string, ProviderLogoSpec> = {
   gemini: { src: PROVIDER_LOGO_DATA["gemini"], fullBleed: false },
   claude: { src: PROVIDER_LOGO_DATA["claude"], fullBleed: true },
   xingchen: { src: PROVIDER_LOGO_DATA["xingchen"], fullBleed: true },
+  yuanbao: { src: PROVIDER_LOGO_DATA["yuanbao"], fullBleed: true },
+  tiangong: { src: PROVIDER_LOGO_DATA["tiangong"], fullBleed: false },
+  qoder: { src: PROVIDER_LOGO_DATA["qoder"], fullBleed: false },
+  tabbit: { src: PROVIDER_LOGO_DATA["tabbit"], fullBleed: true },
 };
 
 const GROUP_SKILL_PRESETS: Array<Omit<GroupSharedSkill, "id" | "enabled">> = [
@@ -410,6 +418,7 @@ let forceGroupScrollBottom = false;
 let groupSending = false;
 let groupComposerAlert = "";
 let coordPopupOpen = false; // 协调弹窗：点入口打开，可关闭
+let qcReportByGroup: Record<string, coord.QcReport> = {}; // 群聊质检结果（按群）
 let captainMenuOpen = false; // 队长选择：自绘弹窗跟随整体深色设计
 let mobileProviderMenuOpen = false;
 let lastRenderedUpdateStage: string | null = null;
@@ -3277,6 +3286,10 @@ function scheduleGoalAutoAdvance(state: ManagerSnapshot, group: GroupChatRecord)
   if (round.length === 0) return;
   if (round.some((m) => m.status === "queued" || m.status === "sending" || m.status === "streaming")) return;
   if (!round.some((m) => m.status === "done" && m.content.trim())) return;
+  // 质检门：本轮质检不通过不自动推进，先打回补做，避免带着坏结果进下一步。
+  const qc = coord.qcRound(round.map((m)=>({sender:resolveGroupMessageSenderName(state,m),content:m.content,status:m.status})));
+  qcReportByGroup[group.id]=qc;
+  if (qc.verdict==="不通过") { groupComposerAlert=`质检不通过（${qc.score}分）：${qc.issues[0]?.sender??""} ${qc.issues[0]?.text??""}，已暂停自动推进，点协调→质检打回`; return; }
   const userMsg = msgs[lastUserIdx];
   const claimKey = `${group.id}:${userMsg.id}:${goal.current}`;
   if (goalAutoTimers.has(claimKey) || coord.hasAutoClaim(claimKey)) return;
@@ -3682,11 +3695,11 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
         ${coordPopupOpen ? `<div class="coord-popup-backdrop" id="coord-popup-backdrop"><div class="coord-popup" role="dialog" aria-label="协调">
           <div class="coord-popup-head"><span class="coord-title">协调</span><button id="coord-close" type="button" title="关闭" aria-label="关闭">✕</button></div>
           ${(()=>{ const g=coord.getGoal(activeGroup.id); const led=coord.getLedger(activeGroup.id); const mc=coord.memoryCounts(activeGroup.id); const unread=coord.unreadCount(activeGroup.id, activeGroup.messages.length); coord.watchdog(activeGroup.id);
-            const goalBtns = !g ? `<button id="coord-goal-new" type="button">新建项目</button>`
+            const qcR=qcReportByGroup[activeGroup.id]; const qcHtml=`<button id="coord-qc" type="button">质检本轮</button>${qcR?`<span class="coord-qc">质检 ${qcR.verdict} ${qcR.score}分（查${qcR.checked}条）${qcR.issues.length?`：${qcR.issues.map(i=>`${escapeHtml(i.sender)} ${escapeHtml(i.text)}`).join("；")}`:"，无问题"}</span>${qcR.verdict!=="通过"?`<button id="coord-qc-rework" type="button">质检打回</button>`:""}`:""}`; const goalBtns = !g ? `<button id="coord-goal-new" type="button">新建项目</button>`
               : g.done ? `<button id="coord-goal-new" type="button">新建项目</button><button id="coord-goal-restart" type="button">重新开始</button><button id="coord-goal-clear" type="button">结束清除</button>`
               : `<button id="coord-accept" type="button">验收推进</button><button id="coord-rework" type="button">打回</button><button id="coord-verify" type="button">验证沉淀</button><button id="coord-goal-restart" type="button">重新开始</button><button id="coord-goal-clear" type="button">结束项目</button>`;
             return `<div class="coord-row"><span>管理员先答：${workflowMode==="captain"?"队长模式":"并行/点名"}</span><span>未读增量 ${unread}</span><span>记忆 成员${mc.member}/群${mc.group}/团队${mc.team}</span>
-            ${g?`<span class="coord-goal">项目：${escapeHtml(g.title)} · ${g.done?"已完成 ✅":`阶段${g.current+1}/${g.stages.length} ${escapeHtml(g.stages[g.current]?.title??"")}`}</span>`:""}${goalBtns}
+            ${qcHtml}${g?`<span class="coord-goal">项目：${escapeHtml(g.title)} · ${g.done?"已完成 ✅":`阶段${g.current+1}/${g.stages.length} ${escapeHtml(g.stages[g.current]?.title??"")}`}</span>`:""}${goalBtns}
             </div>${led.length?`<div class="coord-ledger">${led.map(e=>`<span>${escapeHtml(e.from)}→${escapeHtml(e.to)} ${{pending:"等待中",done:"已完成",pass:"已静默",failed:"已超时"}[e.status]}</span>`).join("")}</div>`:""}`; })()}
         </div></div>` : ""}
         ${groupComposerAlert ? `<div class="group-composer-alert" role="alert">${escapeHtml(groupComposerAlert)}</div>` : ""}
@@ -4459,6 +4472,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelector("#coord-verify")?.addEventListener("click",()=>{ if(state.activeGroupId){groupComposerAlert=coord.verifyAndPromote(state.activeGroupId); render();} });
   document.querySelector("#coord-goal-restart")?.addEventListener("click",()=>{ if(state.activeGroupId){coord.restartGoal(state.activeGroupId); groupComposerAlert="项目已重新开始，从阶段1对齐目标"; render();} });
   document.querySelector("#coord-goal-clear")?.addEventListener("click",()=>{ if(state.activeGroupId){coord.clearGoal(state.activeGroupId); groupComposerAlert="项目已结束清除，可新建下一个"; render();} });
+  document.querySelector("#coord-qc")?.addEventListener("click",()=>{ const g=state.groupChats.find((x)=>x.id===state.activeGroupId); if(!g) return; let li=-1; for(let i=g.messages.length-1;i>=0;i--) if(g.messages[i].role==="user"){li=i;break;} const round=g.messages.slice(li+1).filter((m)=>m.role==="assistant"); qcReportByGroup[g.id]=coord.qcRound(round.map((m)=>({sender:resolveGroupMessageSenderName(state,m),content:m.content,status:m.status}))); render(); });
+  document.querySelector("#coord-qc-rework")?.addEventListener("click",async()=>{ const g=state.groupChats.find((x)=>x.id===state.activeGroupId); if(!g) return; const r=qcReportByGroup[g.id]; if(!r) return; let li=-1; for(let i=g.messages.length-1;i>=0;i--) if(g.messages[i].role==="user"){li=i;break;} const targets=(li>=0&&g.messages[li].targets.length?g.messages[li].targets:g.members); coordPopupOpen=false; await callCommand("send_group_message",{groupId:g.id,content:`${targets.map((x)=>`@${resolveMemberMeta(state,x).alias}`).join(" ")} ${coord.qcFixPrompt(r)}`,targetMembers:targets.map((x)=>({providerId:x.providerId,uuid:x.uuid})),autoChannels:null}); render(); });
   document.querySelector("#coord-close")?.addEventListener("click",()=>{ coordPopupOpen=false; render(); });
   document.querySelector("#coord-popup-backdrop")?.addEventListener("click",(e)=>{ if(e.target===e.currentTarget){ coordPopupOpen=false; render(); } });
   document.querySelector("#coord-open")?.addEventListener("click",()=>{ coordPopupOpen=true; render(); });

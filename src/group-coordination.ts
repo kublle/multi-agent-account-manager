@@ -105,3 +105,33 @@ export function verifyAndPromote(groupId: string): string {
   if (!done.length) return "暂无已完成委托";
   promoteTeam(groupId); return `验证通过：${done.length} 个委托完成，结论已沉淀到团队记忆`;
 }
+
+// —— 群聊质检：本轮回复落定后查完整性/状态行冒充正文/重复/无结论/未回派发人 ——
+export interface QcIssue { sender: string; level: "error"|"warn"; text: string; }
+export interface QcReport { score: number; verdict: "通过"|"警告"|"不通过"; issues: QcIssue[]; checked: number; at: number; }
+const STATUS_ONLY = /^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?|.*已处理\s*\d+\s*s|共消耗.*积分.*|思考中|正在思考|生成中|正在生成|处理中|执行中|Working|Thinking)[。.!！\s]*$/i;
+export function qcRound(replies: Array<{sender:string;content:string;status:string}>): QcReport {
+  const issues: QcIssue[] = []; let score = 100;
+  const done = replies.filter(r=>r.status==="done");
+  if (!replies.length) return { score: 0, verdict: "不通过", issues: [{sender:"系统",level:"error",text:"本轮还没有成员回复"}], checked: 0, at: Date.now() };
+  for (const r of replies) {
+    const t = r.content.trim();
+    if (r.status==="error"||r.status==="needs_auth") { issues.push({sender:r.sender,level:"error",text:r.status==="needs_auth"?"未登录/待授权，没产出":"回复失败，没产出"}); score-=25; continue; }
+    if (r.status!=="done") { issues.push({sender:r.sender,level:"warn",text:"还在回复中，未落定"}); score-=10; continue; }
+    if (isPass(t)) continue;
+    if (!t || STATUS_ONLY.test(t)) { issues.push({sender:r.sender,level:"error",text:"只有状态行/时间/计费，没有正文"}); score-=30; continue; }
+    if (t.length < 20) { issues.push({sender:r.sender,level:"warn",text:`回复太短（${t.length}字），可能没做完`}); score-=10; }
+    if (!/(结论|结果|完成|建议|方案|已|是|：|:|。)/.test(t)) { issues.push({sender:r.sender,level:"warn",text:"看不出结论"}); score-=8; }
+    if (/(作为AI|我是AI|无法完成|不能完成|抱歉.*做不到)/.test(t)) { issues.push({sender:r.sender,level:"warn",text:"疑似推脱/拒答"}); score-=12; }
+  }
+  const texts = done.filter(r=>!isPass(r.content)).map(r=>r.content.trim().slice(0,120));
+  for (let i=0;i<texts.length;i++) for (let j=i+1;j<texts.length;j++)
+    if (texts[i] && texts[i]===texts[j]) { issues.push({sender:done[j].sender,level:"warn",text:"与另一成员回复重复"}); score-=10; }
+  score = Math.max(0, Math.min(100, score));
+  const verdict = issues.some(i=>i.level==="error") || score<60 ? "不通过" : score<85 || issues.length ? "警告" : "通过";
+  return { score, verdict, issues, checked: replies.length, at: Date.now() };
+}
+export function qcFixPrompt(report: QcReport): string {
+  const lines = report.issues.map(i=>`- ${i.sender}：${i.text}`).join("\n");
+  return `【质检打回】本轮质检${report.verdict}（${report.score}分），问题如下：\n${lines}\n请针对问题补做/重做，给出完整正文和明确结论，不要只回状态行；做完末尾单独一行 @回派发任务的人 交回结果。`;
+}
