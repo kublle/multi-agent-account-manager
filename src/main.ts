@@ -3364,11 +3364,11 @@ function scheduleQcFlow(state: ManagerSnapshot, group: GroupChatRecord) {
       groupComposerAlert=`已提交质检：@${qcName} 检查 ${completerName} 的完成结果`;
       await send(qcKey,`@${qcName} 【提交质检】${completerName} 已完成，请你质检下面结果：查完整性、证据、结论、与任务是否对齐。没问题回复开头写【质检通过】并 @${captainName}；有问题回复开头写【质检不通过】列明问题并 @${completerName} 整改。本地预检：${local.verdict} ${local.score}分${local.issues.length?"，"+local.issues.map(i=>i.text).join("；"):""}。\n${integrated}`);
     } else if (marker==="qc") {
-      const verdict=coord.parseQcVerdict(done.map(m=>m.content).join("\n"));
+      const verdict=coord.parseQcVerdict(done.map(m=>m.content).join("\n")) ?? (/(问题|不足|缺少|错误|整改|不完整|未完成)/.test(done.map(m=>m.content).join("\n")) ? "fail" : "pass");
       if (verdict==="fail") {
-        if (reworkCount>=3){ coord.setQcFlow(group.id,{stage:"failed",completer:completerName,qc:qcName,captain:captainName,round:reworkCount}); groupComposerAlert="质检整改已达3轮仍不通过，已停下等你处理"; render(); return; }
+        if (reworkCount>=10){ coord.setQcFlow(group.id,{stage:"failed",completer:completerName,qc:qcName,captain:captainName,round:reworkCount}); groupComposerAlert="质检整改已达10轮仍不通过，已停下等你处理，避免无限烧额度"; render(); return; }
         coord.setQcFlow(group.id,{stage:"rework",completer:completerName,qc:qcName,captain:captainName,round:reworkCount+1});
-        groupComposerAlert=`质检不通过，已@${completerName} 整改`;
+        groupComposerAlert=`质检不通过，已@${completerName} 整改（第${reworkCount+1}轮，整改完再@质检复检，循环到通过）`;
         const target=group.members.find(m=>resolveMemberMeta(state,m).alias===coord.getQcFlow(group.id)?.completer)??completerKey;
         await send(target,`@${resolveMemberMeta(state,target).alias} 【整改】质检发现问题，请按下面质检意见整改补做，不要只解释；整改完成后末尾 @${qcName} 提交复检：\n${integrated}`);
       } else {
@@ -3754,7 +3754,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
               : g.done ? `<button id="coord-goal-new" type="button">新建项目</button><button id="coord-goal-restart" type="button">重新开始</button><button id="coord-goal-clear" type="button">结束清除</button>`
               : `<button id="coord-accept" type="button">验收推进</button><button id="coord-rework" type="button">打回</button><button id="coord-verify" type="button">验证沉淀</button><button id="coord-goal-restart" type="button">重新开始</button><button id="coord-goal-clear" type="button">结束项目</button>`;
             return `<div class="coord-row"><span>管理员先答：${workflowMode==="captain"?"队长模式":"并行/点名"}</span><span>未读增量 ${unread}</span><span>记忆 成员${mc.member}/群${mc.group}/团队${mc.team}</span>
-            ${qcF?`<span class="coord-qc">质检流程：${{qc:`@${escapeHtml(qcF.qc)} 质检中`,rework:`@${escapeHtml(qcF.completer)} 整改中（第${qcF.round}轮）`,passed:`已通过，@${escapeHtml(qcF.captain)} 队长汇报`,failed:"整改3轮不通过，已停下"}[qcF.stage]}</span>`:""}${qcHtml}${g?`<span class="coord-goal">项目：${escapeHtml(g.title)} · ${g.done?"已完成 ✅":`阶段${g.current+1}/${g.stages.length} ${escapeHtml(g.stages[g.current]?.title??"")}`}</span>`:""}${goalBtns}
+            ${qcF?`<span class="coord-qc">质检流程：${{qc:`@${escapeHtml(qcF.qc)} 质检中`,rework:`@${escapeHtml(qcF.completer)} 整改中（第${qcF.round}轮）`,passed:`已通过，@${escapeHtml(qcF.captain)} 队长汇报`,failed:"整改10轮不通过，已停下"}[qcF.stage]}</span>`:""}${qcHtml}${g?`<span class="coord-goal">项目：${escapeHtml(g.title)} · ${g.done?"已完成 ✅":`阶段${g.current+1}/${g.stages.length} ${escapeHtml(g.stages[g.current]?.title??"")}`}</span>`:""}${goalBtns}
             </div>${led.length?`<div class="coord-ledger">${led.map(e=>`<span>${escapeHtml(e.from)}→${escapeHtml(e.to)} ${{pending:"等待中",done:"已完成",pass:"已静默",failed:"已超时"}[e.status]}</span>`).join("")}</div>`:""}`; })()}
         </div></div>` : ""}
         ${groupComposerAlert ? `<div class="group-composer-alert" role="alert">${escapeHtml(groupComposerAlert)}</div>` : ""}
