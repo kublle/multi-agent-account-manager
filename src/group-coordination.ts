@@ -135,3 +135,14 @@ export function qcFixPrompt(report: QcReport): string {
   const lines = report.issues.map(i=>`- ${i.sender}：${i.text}`).join("\n");
   return `【质检打回】本轮质检${report.verdict}（${report.score}分），问题如下：\n${lines}\n请针对问题补做/重做，给出完整正文和明确结论，不要只回状态行；做完末尾单独一行 @回派发任务的人 交回结果。`;
 }
+
+// —— 质检流程：完成→提交质检→有问题@完成人整改→整改完@质检复检→没问题@队长 ——
+export interface QcFlow { stage: "qc"|"rework"|"passed"|"failed"; completer: string; qc: string; captain: string; round: number; }
+export function parseQcVerdict(text: string): "pass"|"fail"|null {
+  if (/【质检不通过】|质检不通过|需要整改/.test(text)) return "fail";
+  if (/【质检通过】|质检通过/.test(text)) return "pass";
+  return null;
+}
+const qcFlowKey = (g:string)=>`zhiqun_qc_flow_${g}`;
+export function getQcFlow(groupId:string): QcFlow|null { try{return JSON.parse(localStorage.getItem(qcFlowKey(groupId))||"null");}catch{return null;} }
+export function setQcFlow(groupId:string, f:QcFlow|null){ try{ f?localStorage.setItem(qcFlowKey(groupId),JSON.stringify(f)):localStorage.removeItem(qcFlowKey(groupId)); }catch{} }

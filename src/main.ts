@@ -3287,7 +3287,7 @@ function scheduleGoalAutoAdvance(state: ManagerSnapshot, group: GroupChatRecord)
   if (round.some((m) => m.status === "queued" || m.status === "sending" || m.status === "streaming")) return;
   if (!round.some((m) => m.status === "done" && m.content.trim())) return;
   // 质检门：本轮质检不通过不自动推进，先打回补做，避免带着坏结果进下一步。
-  const qc = coord.qcRound(round.map((m)=>({sender:resolveGroupMessageSenderName(state,m),content:m.content,status:m.status})));
+  const qf=coord.getQcFlow(group.id); if(qf&&qf.stage!=="passed") return; const qc = coord.qcRound(round.map((m)=>({sender:resolveGroupMessageSenderName(state,m),content:m.content,status:m.status})));
   qcReportByGroup[group.id]=qc;
   if (qc.verdict==="不通过") { groupComposerAlert=`质检不通过（${qc.score}分）：${qc.issues[0]?.sender??""} ${qc.issues[0]?.text??""}，已暂停自动推进，点协调→质检打回`; return; }
   const userMsg = msgs[lastUserIdx];
@@ -3331,6 +3331,60 @@ function scheduleGoalAutoAdvance(state: ManagerSnapshot, group: GroupChatRecord)
   }, 900);
 }
 
+// 质检流程：完成先提交质检，有问题@完成人整改再@质检复检，没问题@队长。
+const qcTimers = new Set<string>();
+function scheduleQcFlow(state: ManagerSnapshot, group: GroupChatRecord) {
+  if ((group.workflowMode ?? "parallel") !== "captain" && !coord.getGoal(group.id)) return;
+  const msgs = group.messages; let li=-1;
+  for (let i=msgs.length-1;i>=0;i--) if (msgs[i].role==="user"){li=i;break;}
+  if (li<0) return;
+  const userMsg=msgs[li]; const round=msgs.slice(li+1).filter(m=>m.role==="assistant");
+  if (!round.length || round.some(m=>["queued","sending","streaming"].includes(m.status))) return;
+  const done=round.filter(m=>m.status==="done"&&m.content.trim()&&!coord.isPass(m.content));
+  if (!done.length) return;
+  const captainKey=group.captain??group.members[0]; if(!captainKey) return;
+  const captainName=resolveMemberMeta(state,captainKey).alias;
+  const completerKey=done[0].sender??userMsg.targets[0]??captainKey;
+  const marker0=userMsg.content.includes("【提交质检】")||userMsg.content.includes("【复检】")?"qc":userMsg.content.includes("【整改】")?"rework":"submit"; const prevFlow=coord.getQcFlow(group.id); const completerName=(marker0==="qc"&&prevFlow?.completer)?prevFlow.completer:resolveGroupMessageSenderName(state,done[0]);
+  const qcKey=group.members.find(m=>!sameAccountKey(m,completerKey)&&!sameAccountKey(m,captainKey))??group.members.find(m=>!sameAccountKey(m,completerKey))??captainKey;
+  const qcName=resolveMemberMeta(state,qcKey).alias;
+  const marker=userMsg.content.includes("【提交质检】")||userMsg.content.includes("【复检】")?"qc":userMsg.content.includes("【整改】")?"rework":userMsg.content.includes("【质检通过】")||userMsg.content.includes("【整合汇报】")?"done":"submit";
+  if (marker==="done") return;
+  const claim=`qc:${group.id}:${userMsg.id}:${marker}`;
+  if (qcTimers.has(claim)||coord.hasAutoClaim(claim)) return;
+  const reworkCount=msgs.filter(m=>m.role==="user"&&m.content.includes("【整改】")).length;
+  if(marker==="submit") coord.setQcFlow(group.id,{stage:"qc",completer:completerName,qc:qcName,captain:captainName,round:reworkCount+1}); qcTimers.add(claim);
+  window.setTimeout(async()=>{
+    qcTimers.delete(claim); if(!coord.claimAutoAdvance(claim)) return;
+    const integrated=done.map(m=>`【${resolveGroupMessageSenderName(state,m)}】${m.content.trim().slice(0,500)}`).join("\n");
+    const send=async(key:AccountKey,content:string)=>{ await callCommand("send_group_message",{groupId:group.id,content,targetMembers:[{providerId:key.providerId,uuid:key.uuid}],autoChannels:null}); };
+    if (marker==="submit") {
+      const local=coord.qcRound(round.map(m=>({sender:resolveGroupMessageSenderName(state,m),content:m.content,status:m.status})));
+      coord.setQcFlow(group.id,{stage:"qc",completer:completerName,qc:qcName,captain:captainName,round:reworkCount+1});
+      groupComposerAlert=`已提交质检：@${qcName} 检查 ${completerName} 的完成结果`;
+      await send(qcKey,`@${qcName} 【提交质检】${completerName} 已完成，请你质检下面结果：查完整性、证据、结论、与任务是否对齐。没问题回复开头写【质检通过】并 @${captainName}；有问题回复开头写【质检不通过】列明问题并 @${completerName} 整改。本地预检：${local.verdict} ${local.score}分${local.issues.length?"，"+local.issues.map(i=>i.text).join("；"):""}。\n${integrated}`);
+    } else if (marker==="qc") {
+      const verdict=coord.parseQcVerdict(done.map(m=>m.content).join("\n"));
+      if (verdict==="fail") {
+        if (reworkCount>=3){ coord.setQcFlow(group.id,{stage:"failed",completer:completerName,qc:qcName,captain:captainName,round:reworkCount}); groupComposerAlert="质检整改已达3轮仍不通过，已停下等你处理"; render(); return; }
+        coord.setQcFlow(group.id,{stage:"rework",completer:completerName,qc:qcName,captain:captainName,round:reworkCount+1});
+        groupComposerAlert=`质检不通过，已@${completerName} 整改`;
+        const target=group.members.find(m=>resolveMemberMeta(state,m).alias===coord.getQcFlow(group.id)?.completer)??completerKey;
+        await send(target,`@${resolveMemberMeta(state,target).alias} 【整改】质检发现问题，请按下面质检意见整改补做，不要只解释；整改完成后末尾 @${qcName} 提交复检：\n${integrated}`);
+      } else {
+        coord.setQcFlow(group.id,{stage:"passed",completer:completerName,qc:qcName,captain:captainName,round:reworkCount+1});
+        groupComposerAlert=`质检通过，已@${captainName} 队长整合汇报`;
+        await send(captainKey,`@${captainName} 【质检通过】质检没问题，请你接收整合后向我汇报最终结论、关键证据、风险与未完成项，末尾 @回派发任务的人：\n${integrated}`);
+      }
+    } else if (marker==="rework") {
+      coord.setQcFlow(group.id,{stage:"qc",completer:completerName,qc:qcName,captain:captainName,round:reworkCount+1});
+      groupComposerAlert=`整改完成，已@${qcName} 复检`;
+      await send(qcKey,`@${qcName} 【复检】${completerName} 已整改，请复检下面结果：没问题回复开头写【质检通过】并 @${captainName}；仍有问题回复开头写【质检不通过】列明问题并 @${completerName} 继续整改。\n${integrated}`);
+    }
+    render(); restoreScrollPosition();
+  },900);
+}
+
 function renderGroupRightStage(state: ManagerSnapshot): string {
   const isMobile = isMobilePlatform(state.platform);
   const activeGroup = state.activeGroupId
@@ -3354,6 +3408,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
 
   for (const m of activeGroup.messages) if (m.role==="assistant"&&m.status==="done"){ coord.settleByReply(activeGroup.id, resolveGroupMessageSenderName(state,m), m.content); coord.remember(activeGroup.id,m.id,resolveGroupMessageSenderName(state,m),m.content); }
   coord.markRead(activeGroup.id, activeGroup.messages.length);
+  scheduleQcFlow(state, activeGroup);
   scheduleGoalAutoAdvance(state, activeGroup);
   const workflowMode: GroupWorkflowMode = activeGroup.workflowMode ?? "parallel";
   const maxRelayHops = activeGroup.maxRelayHops ?? 2;
@@ -3695,11 +3750,11 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
         ${coordPopupOpen ? `<div class="coord-popup-backdrop" id="coord-popup-backdrop"><div class="coord-popup" role="dialog" aria-label="协调">
           <div class="coord-popup-head"><span class="coord-title">协调</span><button id="coord-close" type="button" title="关闭" aria-label="关闭">✕</button></div>
           ${(()=>{ const g=coord.getGoal(activeGroup.id); const led=coord.getLedger(activeGroup.id); const mc=coord.memoryCounts(activeGroup.id); const unread=coord.unreadCount(activeGroup.id, activeGroup.messages.length); coord.watchdog(activeGroup.id);
-            const qcR=qcReportByGroup[activeGroup.id]; const qcHtml=`<button id="coord-qc" type="button">质检本轮</button>${qcR?`<span class="coord-qc">质检 ${qcR.verdict} ${qcR.score}分（查${qcR.checked}条）${qcR.issues.length?`：${qcR.issues.map(i=>`${escapeHtml(i.sender)} ${escapeHtml(i.text)}`).join("；")}`:"，无问题"}</span>${qcR.verdict!=="通过"?`<button id="coord-qc-rework" type="button">质检打回</button>`:""}`:""}`; const goalBtns = !g ? `<button id="coord-goal-new" type="button">新建项目</button>`
+            const qcF=coord.getQcFlow(activeGroup.id); const qcR=qcReportByGroup[activeGroup.id]; const qcHtml=`<button id="coord-qc" type="button">质检本轮</button>${qcR?`<span class="coord-qc">质检 ${qcR.verdict} ${qcR.score}分（查${qcR.checked}条）${qcR.issues.length?`：${qcR.issues.map(i=>`${escapeHtml(i.sender)} ${escapeHtml(i.text)}`).join("；")}`:"，无问题"}</span>${qcR.verdict!=="通过"?`<button id="coord-qc-rework" type="button">质检打回</button>`:""}`:""}`; const goalBtns = !g ? `<button id="coord-goal-new" type="button">新建项目</button>`
               : g.done ? `<button id="coord-goal-new" type="button">新建项目</button><button id="coord-goal-restart" type="button">重新开始</button><button id="coord-goal-clear" type="button">结束清除</button>`
               : `<button id="coord-accept" type="button">验收推进</button><button id="coord-rework" type="button">打回</button><button id="coord-verify" type="button">验证沉淀</button><button id="coord-goal-restart" type="button">重新开始</button><button id="coord-goal-clear" type="button">结束项目</button>`;
             return `<div class="coord-row"><span>管理员先答：${workflowMode==="captain"?"队长模式":"并行/点名"}</span><span>未读增量 ${unread}</span><span>记忆 成员${mc.member}/群${mc.group}/团队${mc.team}</span>
-            ${qcHtml}${g?`<span class="coord-goal">项目：${escapeHtml(g.title)} · ${g.done?"已完成 ✅":`阶段${g.current+1}/${g.stages.length} ${escapeHtml(g.stages[g.current]?.title??"")}`}</span>`:""}${goalBtns}
+            ${qcF?`<span class="coord-qc">质检流程：${{qc:`@${escapeHtml(qcF.qc)} 质检中`,rework:`@${escapeHtml(qcF.completer)} 整改中（第${qcF.round}轮）`,passed:`已通过，@${escapeHtml(qcF.captain)} 队长汇报`,failed:"整改3轮不通过，已停下"}[qcF.stage]}</span>`:""}${qcHtml}${g?`<span class="coord-goal">项目：${escapeHtml(g.title)} · ${g.done?"已完成 ✅":`阶段${g.current+1}/${g.stages.length} ${escapeHtml(g.stages[g.current]?.title??"")}`}</span>`:""}${goalBtns}
             </div>${led.length?`<div class="coord-ledger">${led.map(e=>`<span>${escapeHtml(e.from)}→${escapeHtml(e.to)} ${{pending:"等待中",done:"已完成",pass:"已静默",failed:"已超时"}[e.status]}</span>`).join("")}</div>`:""}`; })()}
         </div></div>` : ""}
         ${groupComposerAlert ? `<div class="group-composer-alert" role="alert">${escapeHtml(groupComposerAlert)}</div>` : ""}
