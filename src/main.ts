@@ -3129,12 +3129,12 @@ function formatComposerHintText(
     return "喊谁谁回：评审流请按顺序 @点名，或明确点选成员/全体成员；没喊的不回";
   }
   if (workflowMode === "a2a_relay") {
-    return `喊谁谁回：先 @点名触发首跳，成员回复里 @谁谁接力（上限 ${maxRelayHops} 跳）；没喊的不回`;
+    return "喊谁谁回：先 @点名，成员回答后 @对应成员、对方再 @回去循环（上限6跳）；没喊的不回";
   }
   if (workflowMode === "captain") {
     return "喊谁谁回：队长分发请 @全体成员，或 @队长及参与成员；没喊的不回";
   }
-  return "喊谁谁回：@所有人全体立刻响应，@单个名字只有他响应；也可点选成员/全体/自动，没喊的不回";
+  return "喊谁谁回：@谁谁回答，回答后 @对应成员会继续循环讨论（上限6跳）；@所有人全体响应，没喊的不回";
 }
 
 function renderGroupMiddleContent(state: ManagerSnapshot, provider: ProviderInfo): string {
@@ -3261,6 +3261,63 @@ function getLatestRoundCompletedReplies(
   return { userText: group.messages[lastUserIdx].content.trim(), replies };
 }
 
+// 项目自动推进：成员做完当前阶段（本轮回复全部落定）后，不等手动验收，
+// 自动进入下一阶段并派发给本轮成员执行；最后一阶段做完自动结项。
+// 用「群+用户消息+阶段」做一次性 claim，防重复渲染重复派发/死循环。
+const goalAutoTimers = new Set<string>();
+function scheduleGoalAutoAdvance(state: ManagerSnapshot, group: GroupChatRecord) {
+  if ((group.workflowMode ?? "parallel") !== "parallel") return;
+  const goal = coord.getGoal(group.id);
+  if (!goal || goal.done) return;
+  const msgs = group.messages;
+  let lastUserIdx = -1;
+  for (let i = msgs.length - 1; i >= 0; i -= 1) if (msgs[i].role === "user") { lastUserIdx = i; break; }
+  if (lastUserIdx < 0) return;
+  const round = msgs.slice(lastUserIdx + 1).filter((m) => m.role === "assistant");
+  if (round.length === 0) return;
+  if (round.some((m) => m.status === "queued" || m.status === "sending" || m.status === "streaming")) return;
+  if (!round.some((m) => m.status === "done" && m.content.trim())) return;
+  const userMsg = msgs[lastUserIdx];
+  const claimKey = `${group.id}:${userMsg.id}:${goal.current}`;
+  if (goalAutoTimers.has(claimKey) || coord.hasAutoClaim(claimKey)) return;
+  goalAutoTimers.add(claimKey);
+  window.setTimeout(async () => {
+    goalAutoTimers.delete(claimKey);
+    if (!coord.claimAutoAdvance(claimKey)) return;
+    const cur = coord.getGoal(group.id);
+    if (!cur || cur.done) return;
+    // 对应对象接收整合再汇报：先整合本轮各成员结果，再@对应对象带整合内容推进/汇报
+    const integrated = round.filter((m) => m.status === "done" && m.content.trim())
+      .map((m) => `【${resolveGroupMessageSenderName(state, m)}】${m.content.trim().slice(0, 400)}`).join("\n");
+    const targets = userMsg.targets.length > 0 ? userMsg.targets : group.members;
+    coord.advanceGoal(group.id, "accept");
+    const next = coord.getGoal(group.id);
+    if (!next || next.done) {
+      groupComposerAlert = "项目全部阶段完成，正在@对应对象整合汇报";
+      render();
+      const reporter = targets[0];
+      if (reporter) await callCommand("send_group_message", {
+        groupId: group.id,
+        content: `@${resolveMemberMeta(state, reporter).alias} 【整合汇报】项目「${cur.title}」全部阶段已完成。以下是各成员结果整合，请你接收整合后向我汇报最终结论、关键证据、风险与未完成项，不要只转发原文：\n${integrated}`,
+        targetMembers: [{ providerId: reporter.providerId, uuid: reporter.uuid }],
+        autoChannels: null,
+      });
+      render(); restoreScrollPosition(); return;
+    }
+    const stage = next.stages[next.current];
+    groupComposerAlert = `已自动推进到第${next.current + 1}阶段「${stage.title}」，正在派发成员执行`;
+    render();
+    const ok = await callCommand("send_group_message", {
+      groupId: group.id,
+      content: `${targets.map((t) => `@${resolveMemberMeta(state, t).alias}`).join(" ")} 【自动推进】项目「${next.title}」第${next.current + 1}阶段「${stage.title}」：${stage.criteria}。上一步整合如下，请接收整合后直接执行这一步，完成后整合汇报结果，不要等确认、不要只说计划：\n${integrated}`,
+      targetMembers: targets.map((m) => ({ providerId: m.providerId, uuid: m.uuid })),
+      autoChannels: null,
+    });
+    if (!ok) groupComposerAlert = "自动推进派发失败，请点协调里手动验收推进";
+    render(); restoreScrollPosition();
+  }, 900);
+}
+
 function renderGroupRightStage(state: ManagerSnapshot): string {
   const isMobile = isMobilePlatform(state.platform);
   const activeGroup = state.activeGroupId
@@ -3284,6 +3341,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
 
   for (const m of activeGroup.messages) if (m.role==="assistant"&&m.status==="done"){ coord.settleByReply(activeGroup.id, resolveGroupMessageSenderName(state,m), m.content); coord.remember(activeGroup.id,m.id,resolveGroupMessageSenderName(state,m),m.content); }
   coord.markRead(activeGroup.id, activeGroup.messages.length);
+  scheduleGoalAutoAdvance(state, activeGroup);
   const workflowMode: GroupWorkflowMode = activeGroup.workflowMode ?? "parallel";
   const maxRelayHops = activeGroup.maxRelayHops ?? 2;
   const draftVal = groupDrafts[activeGroup.id] ?? "";
@@ -4458,11 +4516,15 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       if (el) { el.focus(); el.setSelectionRange(1, 1); el.dispatchEvent(new Event("input", { bubbles: true })); }
       return;
     }
-    const effectiveTargets = explicitAll
+    // 正文 @ 必须进派发名单：以前只传点选名单，正文@时 targetMembers=null，
+    // 后端靠别名再猜，猜不中就没反应。现在前端解析结果直接派发。
+    const effectiveTargets = inline.isAll || explicitAll
       ? (group?.members ?? []).map((m) => ({ providerId: m.providerId, uuid: m.uuid }))
-      : chosen;
+      : inline.targets.length > 0
+        ? inline.targets.map((m) => ({ providerId: m.providerId, uuid: m.uuid }))
+        : chosen;
     if (!coord.budgetCheck(gid)) { groupComposerAlert = "触发太频繁，已防刷屏限流，稍等一分钟"; render(); return; }
-    { const names = (effectiveTargets.length?effectiveTargets:(group?.members??[])).map(t=>resolveMemberMeta(state,t).alias);
+    { const names = effectiveTargets.map(t=>resolveMemberMeta(state,t).alias);
       const fromName = workflowModeName(state,gid); const r = coord.recordCalls(gid, fromName, names, raw);
       if (r.rejected.length) groupComposerAlert = `等待环拦截：${r.rejected.join("、")}`; }
     groupSending = true;
@@ -4473,9 +4535,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     restoreScrollPosition();
     let ok = false;
     try {
+      const dispatchContent = inline.hasMention || effectiveTargets.length === 0
+        ? raw
+        : `${effectiveTargets.map((t) => `@${resolveMemberMeta(state, t).alias}`).join(" ")} ${raw}`;
       ok = await callCommand("send_group_message", {
         groupId: gid,
-        content: raw,
+        content: dispatchContent,
         targetMembers: effectiveTargets.length > 0 ? effectiveTargets : null,
         autoChannels: chosenAutoChannels.length > 0 ? chosenAutoChannels : null,
       });

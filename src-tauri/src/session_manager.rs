@@ -63,9 +63,9 @@ const GROUP_QUEUE_ACQUIRE_TIMEOUT_SECS: u64 = 180;
 /// 流式快照节流（毫秒）：原 1500ms 让首字/增量最迟晚 1.5 秒才上屏；
 /// 350ms 约每成员 3 帧/秒，配合前端 150ms 合并渲染，早显示且不压垮主线程。
 const GROUP_STREAM_EMIT_THROTTLE_MS: u64 = 350;
-/// 队长模式单个成员汇报等待上限（秒）：超时按降级处理，队长先汇总，
-/// 成员迟到回复仍会落到它自己的消息气泡，不拖全队。
-const CAPTAIN_WORKER_WAIT_SECS: u64 = 150;
+/// @回问循环上限（跳）：成员回答后 @对应成员、对方回答再 @回去，
+/// 循环到此上限自动停，防两人互相 @ 死循环刷屏/烧额度。
+const GROUP_MENTION_LOOP_MAX_HOPS: u8 = 6;
 /// 队长模式成员失败有限重试次数（不含首次）。
 const CAPTAIN_WORKER_MAX_RETRIES: usize = 1;
 
@@ -11874,26 +11874,8 @@ impl SessionManager {
           ts,
         )?;
 
-        // 同群同成员 in-flight 守卫：该成员上一轮还没落定就拒绝新发送，
-        // 避免同一成员在同一群里并发两轮互相踩页面/上下文。
-        for (member_key, alias, _) in &target_accounts {
-          let busy = locked.store.group_chats[g_idx].messages.iter().any(|m| {
-            m.role == "assistant"
-              && m.sender.as_ref() == Some(member_key)
-              && matches!(
-                m.status,
-                GroupReplyStatus::Queued
-                  | GroupReplyStatus::Sending
-                  | GroupReplyStatus::Streaming
-              )
-          });
-          if busy {
-            return Err(format!(
-              "成员「{alias}」上一轮回复还没完成，请等它回复完再发（已取消本次发送）"
-            ));
-          }
-        }
-
+        // @对应目标忙时不再整条取消发送（那就是@了没反应）：新一轮
+        // 以 Queued 入队，成员锁串行执行，他答完上一轮自动答这一轮。
         let workflow_mode = locked.store.group_chats[g_idx].workflow_mode;
         let prev_msg_len = locked.store.group_chats[g_idx].messages.len();
         let user_id = Uuid::new_v4().hyphenated().to_string();
@@ -11992,7 +11974,9 @@ impl SessionManager {
               .await;
           });
         }
-        GroupWorkflowMode::A2aRelay => {
+        // 并行模式同样走 @回问链：成员回答后 @对应成员会被派发，
+        // 对方回答再 @回去循环，上限 GROUP_MENTION_LOOP_MAX_HOPS 跳。
+        GroupWorkflowMode::A2aRelay | GroupWorkflowMode::Parallel => {
           let initial_visited: Vec<AccountKey> =
             dispatch_jobs.iter().map(|(_, k, _, _, _)| k.clone()).collect();
           for (order_idx, member_key, msg_id, _, _) in dispatch_jobs {
@@ -12117,9 +12101,9 @@ impl SessionManager {
     // 派单契约：任务/范围/交付格式/截止四要素齐全，成员才知道做什么、
     // 不做什么、交什么、何时交；单行格式保持可解析。
     let assign_instruction = format!(
-      "你是本群队长（主 Agent）。请把用户任务拆解并分发给其他成员执行。可用成员：{roster}。\
-       输出格式：每行一条派单契约，严格写成「@成员名 【任务】具体子任务｜【范围】只做…，不做…｜【交付】结论+关键证据+风险/未完成项｜【截止】本轮内汇报，超时先交已有证据」。\
-       每位成员恰好一行，子任务互不重叠、合起来覆盖用户任务。只输出派单清单，不要自己执行任务。"
+      "你是本群队长（主 Agent）。请把用户任务按步骤顺序拆解并分发给其他成员执行：第一步先做、做好，后面的步骤才能在前一步结果上发挥，不要并行乱序。可用成员：{roster}。\
+       输出格式：每行一步，严格按执行顺序写成「第1步 @成员名 【任务】具体子任务｜【范围】只做…，不做…｜【交付】结论+关键证据+风险/未完成项」，第2步、第3步以此类推，后一步要写清依赖前一步的什么结果。\
+       每位成员恰好一步，合起来覆盖用户任务。只输出派单清单，不要自己执行任务。"
     );
     let assignment = self
       .run_group_member_turn_with_failover(
@@ -12139,34 +12123,38 @@ impl SessionManager {
       .map(|(_, text)| text)
       .unwrap_or_default();
 
-    // 解析分工：@别名 子任务
+    // 解析分工：按队长派单的行序即步骤顺序（第1步先做，后面依次），
+    // 不再按成员名单顺序。未被派到的成员排在最后领原任务，不漏人。
     let mut subtasks: Vec<(AccountKey, String, String, Option<ProviderId>)> = Vec::new();
-    for (key, alias) in &member_aliases {
-      if *key == captain_key {
-        continue;
-      }
-      let needle = format!("@{alias}");
-      let mut task_text: Option<String> = None;
-      for line in assignment.lines() {
+    for line in assignment.lines() {
+      for (key, alias) in &member_aliases {
+        if *key == captain_key || subtasks.iter().any(|(k, _, _, _)| k == key) {
+          continue;
+        }
+        let needle = format!("@{alias}");
         if let Some(pos) = line.find(&needle) {
           let rest = line[pos + needle.len()..]
             .trim()
             .trim_start_matches([':', '：', '-', ' '])
             .trim()
             .to_string();
-          if !rest.is_empty() {
-            task_text = Some(rest);
-            break;
+          if let Some(job) = worker_jobs.iter().find(|(_, k, _, _, _)| k == key) {
+            subtasks.push((
+              key.clone(),
+              job.2.clone(),
+              if rest.is_empty() { raw_content.clone() } else { rest },
+              job.4.clone(),
+            ));
           }
         }
       }
+    }
+    for (key, _alias) in &member_aliases {
+      if *key == captain_key || subtasks.iter().any(|(k, _, _, _)| k == key) {
+        continue;
+      }
       if let Some(job) = worker_jobs.iter().find(|(_, k, _, _, _)| k == key) {
-        subtasks.push((
-          key.clone(),
-          job.2.clone(),
-          task_text.unwrap_or_else(|| raw_content.clone()),
-          job.4.clone(),
-        ));
+        subtasks.push((key.clone(), job.2.clone(), raw_content.clone(), job.4.clone()));
       }
     }
 
@@ -12177,105 +12165,100 @@ impl SessionManager {
         .iter()
         .any(|(k, alias)| *k != captain_key && assignment.contains(&format!("@{alias}")));
 
-    // 成员并行执行并汇报：单成员失败只影响自己，有限重试后降级标注，
-    // 不拖全队；等待超时同样降级，迟到回复仍落其消息气泡。
-    let mut handles = Vec::new();
-    for (key, msg_id, subtask, auto_ch) in subtasks {
-      let mgr = Arc::clone(self);
-      let app_handle = app.clone();
-      let gid = group_id.clone();
-      let uid = user_msg_id.clone();
-      let instruction = format!(
-        "队长派单契约：{subtask}\n\
-         执行要求：只做契约【范围】内的事，范围外发现的问题只在汇报里提示、不擅自扩大。\
-         汇报格式（验收标准）：【结论】一句话结论；【证据】关键依据/数据/来源；【风险与未完成】没有就写无。\
-         截止：本轮内汇报；做不完先交已有证据并写明未完成项，不要沉默。"
-      );
-      handles.push(tauri::async_runtime::spawn(async move {
-        let mut attempt = 0usize;
-        let reply = loop {
-          let inst = if attempt == 0 {
-            instruction.clone()
-          } else {
-            format!(
-              "{instruction}\n（重试 {attempt}：上次汇报未通过验收，请按汇报格式重新执行并完整汇报。）"
-            )
-          };
-          let r = mgr
-            .run_group_member_turn_with_failover(
-              &app_handle,
-              &gid,
-              &key,
-              &msg_id,
-              &uid,
-              &subtask,
-              Some(&inst),
-              None,
-              None,
-              0,
-              auto_ch.as_ref(),
-            )
-            .await
-            .map(|(_, text)| text);
-          let (verdict, _) = validate_member_report(r.as_deref());
-          // 仅 Fail（空/失败）有限重试；Weak 不重问，避免重复发送刷屏。
-          if verdict != MemberReportVerdict::Fail || attempt >= CAPTAIN_WORKER_MAX_RETRIES {
-            break r;
-          }
-          attempt += 1;
-          // 重试前把消息复位为排队态，清掉失败占位，成员保留不变。
-          let _ = mgr
-            .update_group_message_state(
-              &app_handle,
-              &gid,
-              &msg_id,
-              GroupReplyStatus::Queued,
-              Some(String::new()),
-              Some(None),
-              true,
-            )
-            .await;
-        };
-        (key, reply)
-      }));
-    }
+    // 按步骤顺序执行：第一步先做、做好（验收落定）才派第二步，
+    // 后一步带上前面步骤的结果在其基础上发挥；不并行乱序。
+    // 单步失败有限重试后降级标注并继续下一步，不拖死全队。
+    let total_steps = subtasks.len();
     let mut reports: Vec<String> = Vec::new();
     let mut acceptance_lines: Vec<String> = Vec::new();
-    for handle in handles {
-      // 单成员等待上限：超时降级先汇总，不让一个成员拖住全队。
-      let outcome =
-        tokio::time::timeout(std::time::Duration::from_secs(CAPTAIN_WORKER_WAIT_SECS), handle)
-          .await;
-      match outcome {
-        Ok(Ok((key, reply))) => {
-          let name = member_aliases
-            .iter()
-            .find(|(k, _)| *k == key)
-            .map(|(_, a)| a.clone())
-            .unwrap_or_else(|| key.uuid.chars().take(6).collect());
-          let (verdict, reason) = validate_member_report(reply.as_deref());
-          let verdict_label = match verdict {
-            MemberReportVerdict::Pass => "通过",
-            MemberReportVerdict::Weak => "待核实",
-            MemberReportVerdict::Fail => "缺失（已重试仍失败，降级）",
-          };
-          acceptance_lines.push(format!("- {name}：{verdict_label}（{reason}）"));
-          reports.push(format!(
-            "【{name} 汇报｜验收{verdict_label}】\n{}",
-            reply.unwrap_or_else(|| "（执行失败或无回复）".to_string())
-          ));
-        }
-        Ok(Err(_)) => {
-          acceptance_lines.push("- 某成员：缺失（任务异常，降级）".to_string());
-          reports.push("【成员汇报｜验收缺失】\n（执行异常）".to_string());
-        }
-        Err(_) => {
-          acceptance_lines.push(format!(
-            "- 某成员：超时未汇报（>{CAPTAIN_WORKER_WAIT_SECS} 秒，降级先汇总）"
-          ));
-          reports.push("【成员汇报｜验收超时】\n（超时未汇报，迟到回复见其消息气泡）".to_string());
+    let mut prev_results: Vec<String> = Vec::new();
+    for (step_idx, (key, msg_id, subtask, auto_ch)) in subtasks.into_iter().enumerate() {
+      let step_no = step_idx + 1;
+      let name = member_aliases
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, a)| a.clone())
+        .unwrap_or_else(|| key.uuid.chars().take(6).collect());
+      // 阶段标签标明第几步，群里能看到顺序推进
+      {
+        let mut locked = self.inner.lock().await;
+        if let Some(group) = locked.store.group_chats.iter_mut().find(|g| g.id == group_id) {
+          if let Some(m) = group.messages.iter_mut().find(|m| m.id == msg_id) {
+            m.stage_label = Some(format!("第{step_no}/{total_steps}步 · {name}"));
+          }
+          let _ = save_store_atomic(&locked.store_path, &locked.store);
+          let snap = Self::snapshot_from_locked(&locked);
+          self.emit_snapshot(&app, &snap);
         }
       }
+      let prev_section = if prev_results.is_empty() {
+        String::new()
+      } else {
+        format!(
+          "\n【前面步骤的结果】\n{}\n请在前面结果的基础上完成你这一步，不要推翻重做；发现前一步有误在汇报里指出。",
+          prev_results.join("\n\n")
+        )
+      };
+      let instruction = format!(
+        "队长按步骤派单：你是第{step_no}/{total_steps}步。{subtask}{prev_section}\n\
+         执行要求：只做契约【范围】内的事，范围外发现的问题只在汇报里提示、不擅自扩大。\
+         汇报格式（验收标准）：【结论】一句话结论；【证据】关键依据/数据/来源；【风险与未完成】没有就写无。\
+         截止：本轮内汇报；做不完先交已有证据并写明未完成项，不要沉默。你这步做好，后面的步骤才能继续。"
+      );
+      let mut attempt = 0usize;
+      let reply = loop {
+        let inst = if attempt == 0 {
+          instruction.clone()
+        } else {
+          format!(
+            "{instruction}\n（重试 {attempt}：上次汇报未通过验收，请按汇报格式重新执行并完整汇报。）"
+          )
+        };
+        let r = self
+          .run_group_member_turn_with_failover(
+            &app,
+            &group_id,
+            &key,
+            &msg_id,
+            &user_msg_id,
+            &subtask,
+            Some(&inst),
+            None,
+            None,
+            0,
+            auto_ch.as_ref(),
+          )
+          .await
+          .map(|(_, text)| text);
+        let (verdict, _) = validate_member_report(r.as_deref());
+        if verdict != MemberReportVerdict::Fail || attempt >= CAPTAIN_WORKER_MAX_RETRIES {
+          break r;
+        }
+        attempt += 1;
+        let _ = self
+          .update_group_message_state(
+            &app,
+            &group_id,
+            &msg_id,
+            GroupReplyStatus::Queued,
+            Some(String::new()),
+            Some(None),
+            true,
+          )
+          .await;
+      };
+      let (verdict, reason) = validate_member_report(reply.as_deref());
+      let verdict_label = match verdict {
+        MemberReportVerdict::Pass => "通过",
+        MemberReportVerdict::Weak => "待核实",
+        MemberReportVerdict::Fail => "缺失（已重试仍失败，降级）",
+      };
+      acceptance_lines.push(format!("- 第{step_no}步 {name}：{verdict_label}（{reason}）"));
+      let report_text = reply.unwrap_or_else(|| "（执行失败或无回复）".to_string());
+      prev_results.push(format!("【第{step_no}步 {name} 结果】\n{report_text}"));
+      reports.push(format!(
+        "【第{step_no}步 {name} 汇报｜验收{verdict_label}】\n{report_text}"
+      ));
     }
 
     // 队长汇总：新建一条队长消息
@@ -13941,8 +13924,14 @@ impl SessionManager {
       .rev()
       .collect::<Vec<_>>();
 
-    let is_a2a_active =
-      !is_hark && group.workflow_mode == GroupWorkflowMode::A2aRelay && hop_depth < group.max_relay_hops;
+    // @回问循环：并行（默认）与智能体接力都启用。以前只有接力模式有，
+    // 且提示词说正文@不触发，成员回答后 @谁都没反应。
+    let is_a2a_active = !is_hark
+      && matches!(
+        group.workflow_mode,
+        GroupWorkflowMode::A2aRelay | GroupWorkflowMode::Parallel
+      )
+      && hop_depth < GROUP_MENTION_LOOP_MAX_HOPS;
 
     let mut sys_sections: Vec<String> = Vec::new();
     if needs_full_sync {
@@ -13988,7 +13977,7 @@ impl SessionManager {
         .join("、");
       if !other_names.is_empty() {
         user_sections.push(format!(
-          "[三路协议] 正文里 @名字只是展示不触发；只有被正式点名/委托才交付。若其他成员已完整回答且你无新增信息，只回复 [PASS]。\n[接力标记说明]\n如需补充复核，可在回答末尾附上 @标记（可选：{other_names}）；无需接力则不要写 @。"
+          "[@回问循环] 你在群聊里说话：先直接回答当前问题。回答后如果需要某位成员补充、复核或回答你的问题，就在回答末尾写 @成员名 并把要问他的话写清楚，系统会把你的话派给他；他回答后也会 @回你或下一位，这样循环讨论。可 @ 的成员：{other_names}。注意：@了谁谁就会被叫起来回答，只 @ 真正需要的人，不要 @自己、不要无故 @所有人；已有结论、没新话时不要写 @，只回复 [PASS] 结束循环。"
         ));
       }
     }
@@ -16011,11 +16000,20 @@ impl SessionManager {
     } else {
       mentioned
     };
-    candidates
-      .into_iter()
-      .filter(|k| k != speaker && !visited.contains(k))
-      .take(max_per_hop)
-      .collect()
+    // @回问循环必须允许 @回提问者（A问B、B答完@回A），以前 visited
+    // 把已出现过的人全过滤掉，@回去永远没反应。防死循环靠跳数上限，
+    // 这里只防 @自己；visited 仅作链路记录不再拦截。
+    let _ = visited;
+    let mut out: Vec<AccountKey> = Vec::new();
+    for k in candidates {
+      if &k != speaker && !out.contains(&k) {
+        out.push(k);
+        if out.len() >= max_per_hop {
+          break;
+        }
+      }
+    }
+    out
   }
 
   async fn run_group_review_pipeline(
@@ -16172,7 +16170,7 @@ impl SessionManager {
   ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
     Box::pin(async move {
     let stage_hint = if hop_depth > 0 {
-      Some(format!("A2A 接力第 {hop_depth} 跳"))
+      Some(format!("@回问循环第 {hop_depth} 跳"))
     } else {
       None
     };
@@ -16208,7 +16206,7 @@ impl SessionManager {
       return;
     };
 
-    if reply_text.trim().is_empty() {
+    if reply_text.trim().is_empty() || reply_text.trim().eq_ignore_ascii_case("[PASS]") {
       return;
     }
 
@@ -16227,8 +16225,11 @@ impl SessionManager {
       else {
         return;
       };
-      if locked.store.group_chats[g_idx].workflow_mode != GroupWorkflowMode::A2aRelay
-        || hop_depth >= locked.store.group_chats[g_idx].max_relay_hops.clamp(1, 3)
+      let mode = locked.store.group_chats[g_idx].workflow_mode;
+      if !matches!(
+        mode,
+        GroupWorkflowMode::A2aRelay | GroupWorkflowMode::Parallel
+      ) || hop_depth >= GROUP_MENTION_LOOP_MAX_HOPS
       {
         return;
       }
@@ -16244,13 +16245,11 @@ impl SessionManager {
               .find(|e| &e.account_key() == m)
               .map(|e| (m.clone(), e.name.clone()))
           } else {
-            let now = now_ms();
             locked
               .store
               .accounts
               .iter()
               .find(|a| a.provider_id == m.provider_id && a.uuid == m.uuid)
-              .filter(|a| a.auth_state != AuthState::LoggedOut && a.cookie_expires_at_ms.is_none_or(|exp| exp > now))
               .filter(|a| resolve_provider(&a.provider_id).is_some_and(|s| s.info.enabled))
               .map(|a| (m.clone(), a.alias.clone()))
           }
@@ -16262,8 +16261,24 @@ impl SessionManager {
         &actual_key,
         &eligible_members,
         &active_visited,
-        2,
+        1,
       );
+      let next_targets: Vec<AccountKey> = next_targets
+        .into_iter()
+        .filter(|k| {
+          !locked.store.group_chats[g_idx].messages.iter().any(|m| {
+            m.role == "assistant"
+              && m.sender.as_ref() == Some(k)
+              && m.hop_depth > 0
+              && matches!(
+                m.status,
+                GroupReplyStatus::Queued
+                  | GroupReplyStatus::Sending
+                  | GroupReplyStatus::Streaming
+              )
+          })
+        })
+        .collect();
       if next_targets.is_empty() {
         return;
       }
@@ -16271,7 +16286,7 @@ impl SessionManager {
       let speaker_alias = Self::resolve_member_alias_locked(&locked, &actual_key)
         .unwrap_or_else(|| actual_key.uuid.chars().take(6).collect());
       let next_hop = hop_depth + 1;
-      let stage_label = format!("A2A 接力 #{next_hop}");
+      let stage_label = format!("@回问循环 #{next_hop}");
       let mut next_visited = active_visited.clone();
       for k in &next_targets {
         if !next_visited.contains(k) {
@@ -16282,7 +16297,9 @@ impl SessionManager {
       let ts = now_ms();
       let snippet: String = reply_text.trim().chars().take(600).collect();
       let relay_prompt = format!(
-        "请接力回应上一跳「{speaker_alias}」的协作结果：\n{snippet}"
+        "「{speaker_alias}」在群聊里 @了你，他说：
+{snippet}
+请直接回答他问你的问题；回答后如果还需要他或别的成员继续，就在末尾 @对应成员名 并写清要问的话，循环讨论；已有结论没新话就不要 @，只回复 [PASS]。"
       );
       let mut spawned = Vec::with_capacity(next_targets.len());
       for (offset, target_key) in next_targets.into_iter().enumerate() {
@@ -16893,14 +16910,24 @@ mod tests {
     );
     assert_eq!(picked, vec![cli_key.clone(), k3.clone()]);
 
-    let visited_blocked = SessionManager::select_a2a_relay_targets(
+    // @回问循环：允许 @回已出现过的提问者，防死循环靠跳数上限
+    let back_mention = SessionManager::select_a2a_relay_targets(
       "再交回 @DeepSeek-API 或 @ClaudeCLI",
       &k3,
       &members,
       &[api_key.clone(), cli_key.clone(), k3.clone()],
       2,
     );
-    assert!(visited_blocked.is_empty());
+    assert_eq!(back_mention, vec![api_key.clone(), cli_key.clone()]);
+    // @自己不触发
+    let self_mention = SessionManager::select_a2a_relay_targets(
+      "@Muse-C 我自己想想",
+      &k3,
+      &members,
+      &[],
+      1,
+    );
+    assert!(self_mention.is_empty());
 
     let mut acc = make_test_account(ProviderId::muse(), &k3.uuid, "Muse-C");
     acc.auth_state = AuthState::Authenticated;

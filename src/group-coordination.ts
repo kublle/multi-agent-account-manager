@@ -77,9 +77,20 @@ export function watchdog(groupId: string, timeoutMs = 180000) {
   for (const e of s.ledger) if (e.groupId===groupId && e.status==="pending" && now-e.at>timeoutMs) { e.status="failed"; n++; }
   if (n) save(s); return n;
 }
-export function budgetCheck(groupId: string, maxPerMinute = 12): boolean {
+export function budgetCheck(groupId: string, maxPerMinute = 20): boolean {
+  // 按「发送轮次」限流，不按成员数：@所有人一轮记十几条台账，
+  // 以前按条数算，一轮全体就把额度吃光，下一条@直接被限流没反应。
   const s = load(); const now = Date.now();
-  return s.ledger.filter(e=>e.groupId===groupId && now-e.at<60000).length < maxPerMinute;
+  const rounds = new Set(s.ledger.filter(e=>e.groupId===groupId && now-e.at<60000).map(e=>Math.floor(e.at/1000)));
+  return rounds.size < maxPerMinute;
+}
+// 自动推进一次性 claim（防重复派发）
+const claimKeyStore = "zhiqun_auto_claims";
+export function hasAutoClaim(k: string): boolean { try { return (JSON.parse(localStorage.getItem(claimKeyStore)||"[]") as string[]).includes(k); } catch { return false; } }
+export function claimAutoAdvance(k: string): boolean {
+  if (hasAutoClaim(k)) return false;
+  try { const a = JSON.parse(localStorage.getItem(claimKeyStore)||"[]") as string[]; a.push(k); localStorage.setItem(claimKeyStore, JSON.stringify(a.slice(-200))); } catch {}
+  return true;
 }
 const seenKey = (g:string)=>`zhiqun_seen_${g}`;
 export function unreadCount(groupId: string, total: number) {
