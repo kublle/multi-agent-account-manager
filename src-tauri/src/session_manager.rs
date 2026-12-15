@@ -4359,6 +4359,7 @@ pub struct SessionManager {
   active_view_id: Arc<AtomicU64>,
   view_counter: AtomicU64,
   last_sync_timestamp: AtomicU64,
+  sync_in_flight: AtomicBool,
   minimize_to_tray: AtomicBool,
   auto_approve: AtomicBool,
   #[cfg(desktop)]
@@ -4395,6 +4396,7 @@ impl SessionManager {
       active_view_id: Arc::new(AtomicU64::new(0)),
       view_counter: AtomicU64::new(1),
       last_sync_timestamp: AtomicU64::new(0),
+      sync_in_flight: AtomicBool::new(false),
       minimize_to_tray: AtomicBool::new(initial_minimize),
       auto_approve: AtomicBool::new(initial_auto_approve),
       #[cfg(desktop)]
@@ -7275,22 +7277,43 @@ impl SessionManager {
       let _ = isolate_same_proxy;
       // 安卓此前这里是空转：手动同步/周期同步什么都不做，额度永远不更新。
       // 现在：小豆走原生额度接口（便宜，周期也跑）；周期/手动都逐个走后台探针路径实时检测登录态。全部后台串行，不阻塞调用方。
-      let account_keys: Vec<AccountKey> = {
+      // 防重入：上一轮实时探测没跑完不叠加新一轮，避免后台页互相抢、状态来回跳
+      if self
+        .sync_in_flight
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+      {
+        return;
+      }
+      let mut account_keys: Vec<(u8, AccountKey)> = {
         let locked = self.inner.lock().await;
         locked
           .store
           .accounts
           .iter()
-          .map(|a| AccountKey {
-            provider_id: a.provider_id.clone(),
-            uuid: a.uuid.clone(),
+          .filter(|a| a.provider_id.as_str() != "codex")
+          .map(|a| {
+            // 未确认最先探、已登录次之、未登录最后，状态尽快收敛
+            let rank = match a.auth_state {
+              AuthState::Unknown => 0,
+              AuthState::Authenticated => 1,
+              AuthState::LoggedOut => 2,
+            };
+            (
+              rank,
+              AccountKey {
+                provider_id: a.provider_id.clone(),
+                uuid: a.uuid.clone(),
+              },
+            )
           })
           .collect()
       };
+      account_keys.sort_by_key(|(rank, _)| *rank);
       let mgr = Arc::clone(self);
       let app_handle = app.clone();
       tauri::async_runtime::spawn(async move {
-        for key in account_keys {
+        for (_, key) in account_keys {
           if key.provider_id.is_xiaodou() {
             mgr.sync_xiaodou_quota_once(&app_handle, &key).await;
           } else {
@@ -7300,6 +7323,7 @@ impl SessionManager {
               .await;
           }
         }
+        mgr.sync_in_flight.store(false, Ordering::SeqCst);
       });
     }
 
@@ -12886,6 +12910,8 @@ impl SessionManager {
   ) {
     let snap_opt = {
       let mut locked = self.inner.lock().await;
+      // 网络恢复探针确认已登录，清掉旧页面异常，立即恢复在线
+      let cleared_err = locked.account_page_errors.remove(member_key).is_some();
       let Some(acc) = locked
         .store
         .accounts
@@ -12894,7 +12920,7 @@ impl SessionManager {
       else {
         return;
       };
-      let mut changed = false;
+      let mut changed = cleared_err;
       if acc.auth_state != AuthState::Authenticated {
         acc.auth_state = AuthState::Authenticated;
         changed = true;
@@ -13002,9 +13028,10 @@ impl SessionManager {
       net = crate::site_adapters::NET_HOOK_INIT_JS
     );
     let mut logged_out_hits = 0u32;
-    for attempt in 0..4 {
+    for attempt in 0..5 {
       if attempt > 0 {
-        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        // 网络不稳定退避重试：1.2s/2.4s/4.8s/9.6s，不因一次掉线判离线
+        tokio::time::sleep(std::time::Duration::from_millis(1200u64 << (attempt - 1))).await;
       }
       let Ok(resp) = tokio::time::timeout(
         std::time::Duration::from_millis(20_000),
@@ -13021,10 +13048,12 @@ impl SessionManager {
       )
       .await
       else {
-        return;
+        logged_out_hits = 0;
+        continue;
       };
       let Ok(resp) = resp else {
-        return;
+        logged_out_hits = 0;
+        continue;
       };
       let parsed = serde_json::from_str::<String>(&resp.result)
         .ok()
@@ -13064,6 +13093,9 @@ impl SessionManager {
             .await;
           return;
         }
+      } else {
+        // 加载中/异常打断连续计数，防两次误判拼成降级
+        logged_out_hits = 0;
       }
     }
   }

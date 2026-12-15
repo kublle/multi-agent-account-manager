@@ -1538,7 +1538,7 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
       <div class="${modalOverlayClass()}" role="dialog" aria-modal="true" aria-label="在线智能体列表">
         <div class="modal-card online-agents-card">
           <div class="modal-title">全体在线 ${onlineCount} · 不在线 ${entries.length - onlineCount}</div>
-          <div class="modal-hint">实时检测中，没登录的显示不在线；登录后自动解除待登录字样。</div>
+          <div class="modal-hint">${typeof navigator !== "undefined" && !navigator.onLine ? "网络已断开，状态待恢复，联网后自动重新检测。" : "实时检测中，没登录的显示不在线；登录后自动解除待登录字样。"}</div>
           <div class="online-agent-list">
             ${entries.length ? entries.map((e) => `
               <button class="online-agent-row online-agent-enter${e.online ? "" : " is-offline"}" type="button" ${e.providerId && e.uuid ? `data-online-provider="${escapeHtml(e.providerId)}" data-online-uuid="${escapeHtml(e.uuid)}"` : `data-online-external="${escapeHtml(e.externalId ?? "")}"`} aria-label="进入 ${escapeHtml(e.name)}">
@@ -6751,15 +6751,29 @@ async function bootstrap(): Promise<void> {
   window.setInterval(() => {
     void maybeAutoCheckForUpdates();
   }, 30 * 60 * 1000);
+  let lastAuthProbeAt = 0;
+  const probeAuthRealtime = () => {
+    const now = Date.now();
+    if (now - lastAuthProbeAt < 60_000) return;
+    lastAuthProbeAt = now;
+    void callCommand("trigger_quota_sync").catch(() => {});
+  };
+  window.setInterval(() => {
+    if (modal.kind === "online-agents") probeAuthRealtime();
+  }, 30_000);
   window.addEventListener("focus", () => {
     void maybeAutoCheckForUpdates();
+    probeAuthRealtime();
   });
   window.addEventListener("online", () => {
     void maybeAutoCheckForUpdates();
+    lastAuthProbeAt = 0;
+    probeAuthRealtime();
   });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
       void maybeAutoCheckForUpdates();
+      probeAuthRealtime();
     }
   });
 }
