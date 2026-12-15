@@ -3298,7 +3298,7 @@ function scheduleGoalAutoAdvance(state: ManagerSnapshot, group: GroupChatRecord)
       const reporter = targets[0];
       if (reporter) await callCommand("send_group_message", {
         groupId: group.id,
-        content: `@${resolveMemberMeta(state, reporter).alias} 【整合汇报】项目「${cur.title}」全部阶段已完成。以下是各成员结果整合，请你接收整合后向我汇报最终结论、关键证据、风险与未完成项，不要只转发原文：\n${integrated}`,
+        content: `@${resolveMemberMeta(state, reporter).alias} 【整合汇报】项目「${cur.title}」全部阶段已完成。以下是各成员结果整合，请你接收整合后向我汇报最终结论、关键证据、风险与未完成项，不要只转发原文；汇报末尾单独一行 @回派发任务的人，把最终结果交回给他：\n${integrated}`,
         targetMembers: [{ providerId: reporter.providerId, uuid: reporter.uuid }],
         autoChannels: null,
       });
@@ -3309,7 +3309,7 @@ function scheduleGoalAutoAdvance(state: ManagerSnapshot, group: GroupChatRecord)
     render();
     const ok = await callCommand("send_group_message", {
       groupId: group.id,
-      content: `${targets.map((t) => `@${resolveMemberMeta(state, t).alias}`).join(" ")} 【自动推进】项目「${next.title}」第${next.current + 1}阶段「${stage.title}」：${stage.criteria}。上一步整合如下，请接收整合后直接执行这一步，完成后整合汇报结果，不要等确认、不要只说计划：\n${integrated}`,
+      content: `${targets.map((t) => `@${resolveMemberMeta(state, t).alias}`).join(" ")} 【自动推进】项目「${next.title}」第${next.current + 1}阶段「${stage.title}」：${stage.criteria}。上一步整合如下，请接收整合后直接执行这一步，完成后整合汇报结果并在末尾 @回派发任务的人，不要等确认、不要只说计划：\n${integrated}`,
       targetMembers: targets.map((m) => ({ providerId: m.providerId, uuid: m.uuid })),
       autoChannels: null,
     });

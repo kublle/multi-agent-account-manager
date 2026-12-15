@@ -12098,6 +12098,11 @@ impl SessionManager {
       &app,
       worker_jobs.iter().map(|(_, k, _, _, _)| k.clone()).collect(),
     );
+    let captain_alias = member_aliases
+      .iter()
+      .find(|(k, _)| *k == captain_key)
+      .map(|(_, a)| a.clone())
+      .unwrap_or_else(|| "队长".to_string());
     // 派单契约：任务/范围/交付格式/截止四要素齐全，成员才知道做什么、
     // 不做什么、交什么、何时交；单行格式保持可解析。
     let assign_instruction = format!(
@@ -12199,11 +12204,20 @@ impl SessionManager {
           prev_results.join("\n\n")
         )
       };
+      let closure_instruction = if step_no == total_steps {
+        format!(
+          "\n收尾：你是最后一步，汇报末尾必须单独一行 @回派发任务的人 @{captain_alias}，把全部结果交回给他接收整合后汇报；不要 @其他成员、不要自行宣布任务结束。"
+        )
+      } else {
+        format!(
+          "\n收尾：汇报末尾必须单独一行 @派发任务的人 @{captain_alias}，把本步结果交回给他；不要 @其他成员抢下一步，系统会按顺序派发。"
+        )
+      };
       let instruction = format!(
         "队长按步骤派单：你是第{step_no}/{total_steps}步。{subtask}{prev_section}\n\
          执行要求：只做契约【范围】内的事，范围外发现的问题只在汇报里提示、不擅自扩大。\
          汇报格式（验收标准）：【结论】一句话结论；【证据】关键依据/数据/来源；【风险与未完成】没有就写无。\
-         截止：本轮内汇报；做不完先交已有证据并写明未完成项，不要沉默。你这步做好，后面的步骤才能继续。"
+         截止：本轮内汇报；做不完先交已有证据并写明未完成项，不要沉默。你这步做好，后面的步骤才能继续。{closure_instruction}"
       );
       let mut attempt = 0usize;
       let reply = loop {
@@ -12254,7 +12268,24 @@ impl SessionManager {
         MemberReportVerdict::Fail => "缺失（已重试仍失败，降级）",
       };
       acceptance_lines.push(format!("- 第{step_no}步 {name}：{verdict_label}（{reason}）"));
-      let report_text = reply.unwrap_or_else(|| "（执行失败或无回复）".to_string());
+      let mut report_text = reply.unwrap_or_else(|| "（执行失败或无回复）".to_string());
+      // 闭环兜底：成员忘了 @ 时系统补上，最后一步也必须 @回派发任务的人
+      // （队长），群里看得见、队长汇总也收得到，不靠成员自觉。
+      let captain_mention = format!("@{captain_alias}");
+      if !report_text.contains(&captain_mention) {
+        report_text = format!("{}\n{}", report_text.trim_end(), captain_mention);
+        let _ = self
+          .update_group_message_state(
+            &app,
+            &group_id,
+            &msg_id,
+            GroupReplyStatus::Done,
+            Some(report_text.clone()),
+            Some(None),
+            true,
+          )
+          .await;
+      }
       prev_results.push(format!("【第{step_no}步 {name} 结果】\n{report_text}"));
       reports.push(format!(
         "【第{step_no}步 {name} 汇报｜验收{verdict_label}】\n{report_text}"
@@ -12263,11 +12294,6 @@ impl SessionManager {
 
     // 队长汇总：新建一条队长消息
     let summary_msg_id = Uuid::new_v4().hyphenated().to_string();
-    let captain_alias = member_aliases
-      .iter()
-      .find(|(k, _)| *k == captain_key)
-      .map(|(_, a)| a.clone())
-      .unwrap_or_else(|| "队长".to_string());
     {
       let mut locked = self.inner.lock().await;
       if let Some(group) = locked.store.group_chats.iter_mut().find(|g| g.id == group_id) {
@@ -13977,7 +14003,7 @@ impl SessionManager {
         .join("、");
       if !other_names.is_empty() {
         user_sections.push(format!(
-          "[@回问循环] 你在群聊里说话：先直接回答当前问题。回答后如果需要某位成员补充、复核或回答你的问题，就在回答末尾写 @成员名 并把要问他的话写清楚，系统会把你的话派给他；他回答后也会 @回你或下一位，这样循环讨论。可 @ 的成员：{other_names}。注意：@了谁谁就会被叫起来回答，只 @ 真正需要的人，不要 @自己、不要无故 @所有人；已有结论、没新话时不要写 @，只回复 [PASS] 结束循环。"
+          "[@回问循环] 你在群聊里说话：先直接回答当前问题。回答后如果需要某位成员补充、复核或回答你的问题，就在回答末尾写 @成员名 并把要问他的话写清楚，系统会把你的话派给他；他回答后也会 @回你或下一位，这样循环讨论。可 @ 的成员：{other_names}。注意：@了谁谁就会被叫起来回答，只 @ 真正需要的人，不要 @自己、不要无故 @所有人；已有结论、没新话时不要再 @其他成员，最后 @回派发任务的人交回结果；只有确实无话可说才回复 [PASS]。"
         ));
       }
     }
@@ -16299,7 +16325,7 @@ impl SessionManager {
       let relay_prompt = format!(
         "「{speaker_alias}」在群聊里 @了你，他说：
 {snippet}
-请直接回答他问你的问题；回答后如果还需要他或别的成员继续，就在末尾 @对应成员名 并写清要问的话，循环讨论；已有结论没新话就不要 @，只回复 [PASS]。"
+请直接回答他问你的问题；回答后如果还需要他或别的成员继续，就在末尾 @对应成员名 并写清要问的话，循环讨论；已有结论没新话就不要再 @其他成员，最后 @回派发任务的人（@了你的人）交回结果，由他整合汇报；只有确实无话可说才回复 [PASS]。"
       );
       let mut spawned = Vec::with_capacity(next_targets.len());
       for (offset, target_key) in next_targets.into_iter().enumerate() {
