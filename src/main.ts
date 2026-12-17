@@ -1787,7 +1787,7 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
                 )
                 .join("")}
             </div>
-            <div class="modal-hint">防多账号风控：全账号探测最少间隔 3 分钟、逐个错峰、周期轮次不反复探未登录账号；群聊同平台账号串行发送。Muse 加强防护：单号探测最少隔 10 分钟、Muse 号之间错峰 45 秒、登录校验 5 分钟一次且只发一个请求、额度 15 分钟一次、群聊 Muse 号发送至少隔 45 秒、异常/限流自动退避不连打。设为 0 则仅手动刷新。</div>
+            <div class="modal-hint">防多账号风控：全账号探测最少间隔 3 分钟、逐个错峰、周期轮次不反复探未登录账号；群聊同平台账号串行发送。Muse 加强防护：单号探测最少隔 10 分钟、Muse 号之间错峰 45 秒、登录校验 5 分钟一次且只发一个请求、额度 15 分钟一次、群聊 Muse 号发送至少隔 20 秒、异常/限流自动退避不连打。设为 0 则仅手动刷新。</div>
           </div>
           <div class="setting-field">
             <div class="setting-field-head">

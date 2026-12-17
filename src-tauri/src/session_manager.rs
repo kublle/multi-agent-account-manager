@@ -77,7 +77,7 @@ const MUSE_PROBE_GAP_MS: u64 = 45_000;
 const MUSE_PROBE_GAP_OTHER_MS: u64 = 20_000;
 /// 群聊里 Muse 账号发送启动最小间隔（串行锁之外再加冷却）：
 /// 上一个 Muse 号刚答完，下一个不立刻顶上，避免同 IP 连续密集发消息。
-const MUSE_GROUP_SEND_MIN_GAP_MS: u64 = 45_000;
+const MUSE_GROUP_SEND_MIN_GAP_MS: u64 = 20_000;
 /// 流式快照节流（毫秒）：原 1500ms 让首字/增量最迟晚 1.5 秒才上屏；
 /// 350ms 约每成员 3 帧/秒，配合前端 150ms 合并渲染，早显示且不压垮主线程。
 const GROUP_STREAM_EMIT_THROTTLE_MS: u64 = 350;
@@ -13103,7 +13103,7 @@ impl SessionManager {
         }
       }
     };
-    // Muse 加强：串行之外再加发送冷却，两个 Muse 号启动发送至少隔 45 秒。
+    // Muse 加强：串行之外再加发送冷却，两个 Muse 号启动发送至少隔 20 秒（防风控前提下由 45 秒下调）。
     if !light && member_key.provider_id.is_muse() {
       let wait_ms = {
         let locked = self.inner.lock().await;
