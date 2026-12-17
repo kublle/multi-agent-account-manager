@@ -3,7 +3,10 @@
 # 用法: ZHIQUN_UPDATE_WRITE_TOKEN=xxx bash scripts/publish-update.sh <version> <apk路径> [更新说明]
 # 写令牌只在发布机/CI 用，绝不进 app、绝不进仓库；app 内只有只读令牌。
 set -euo pipefail
-VERSION="${1:?版本号，如 0.4.1}"; APK="${2:?APK 路径}"; NOTES="${3:-智群 v$VERSION}"
+VERSION="${1:?版本号，如 0.4.1}"; APK="${2:?APK 路径}"
+# 优化内容说明：优先用参数，其次 docs/更新说明-v<版本>.md，保证推送弹窗能显示本版本优化了什么。
+NOTES_FILE="$(cd "$(dirname "$0")/.." && pwd)/docs/更新说明-v$VERSION.md"
+if [ -n "${3:-}" ]; then NOTES="$3"; elif [ -f "$NOTES_FILE" ]; then NOTES="$(cat "$NOTES_FILE")"; else NOTES="智群 v$VERSION"; fi
 REPO="${ZHIQUN_UPDATE_REPO:-kublle/zhiqun-updates}"
 : "${ZHIQUN_UPDATE_WRITE_TOKEN:?缺少写令牌环境变量}"
 export GH_TOKEN="$ZHIQUN_UPDATE_WRITE_TOKEN"

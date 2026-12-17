@@ -1654,8 +1654,36 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
+.update-notes-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+.update-notes-head {
+  font-weight: 700;
+  color: var(--text-main);
+  margin-top: 6px;
+}
+.update-notes-head:first-child {
+  margin-top: 0;
+}
+.update-notes-item {
+  position: relative;
+  padding-left: 14px;
+  margin-top: 4px;
+}
+.update-notes-item::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 8px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--primary, #3b82f6);
+}
 .update-notes {
-  max-height: 136px;
+  max-height: 240px;
   overflow-y: auto;
   padding: 8px 10px;
   border-radius: 9px;

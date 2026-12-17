@@ -464,7 +464,7 @@ const updateState: {
   outcomeMessage: null,
   lastCheckedAt: 0,
   lastFailedAt: 0,
-  notifiedVersion: "",
+  notifiedVersion: (() => { try { return localStorage.getItem("zhiqun_update_dismissed_version") || ""; } catch { return ""; } })(),
 };
 
 const scrollOffsets: Record<string, number> = {};
@@ -1357,6 +1357,29 @@ function currentProvider(state: ManagerSnapshot): ProviderInfo {
   );
 }
 
+// 把发布说明（Markdown 纯文本）渲染成本次优化内容清单：标题加粗、条目逐条列出。
+function renderReleaseNotesHtml(raw: string): string {
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(0, 40);
+  if (!lines.length) return `<div class="update-notes-item">包含稳定性改进与问题修复。</div>`;
+  return lines
+    .map((line) => {
+      const clean = line
+        .replace(/^#{1,6}\s*/, "")
+        .replace(/\*\*([^*]+)\*\*/g, "$1")
+        .replace(/`([^`]+)`/g, "$1");
+      if (/^#{1,6}\s/.test(line) || /[:：]$/.test(clean)) {
+        return `<div class="update-notes-head">${escapeHtml(clean)}</div>`;
+      }
+      const item = clean.replace(/^[-*•]\s*/, "").replace(/^\d+[.、)]\s*/, "");
+      return `<div class="update-notes-item">${escapeHtml(item)}</div>`;
+    })
+    .join("");
+}
+
 function renderUpdateModal(): string {
   const res = updateState.result;
   const curVer = res ? res.currentVersion : "...";
@@ -1389,7 +1412,7 @@ function renderUpdateModal(): string {
   } else if (res) {
     const noteText = res.releaseNotes.trim();
     if (hasUpdate) {
-      bodyHtml += `<div class="update-notes">${escapeHtml(noteText || "包含稳定性改进与问题修复。")}</div>`;
+      bodyHtml += `<div class="update-notes-title">本次优化内容</div><div class="update-notes">${renderReleaseNotesHtml(noteText)}</div><div class="modal-desc">看完优化内容后，由你选择立即更新或暂不更新；暂不更新不会重复弹窗，点右上角「新版本」可随时再更新。</div>`;
       if (!res.downloadUrl) {
         bodyHtml += `<div class="modal-desc">当前发布尚未包含本平台自动安装包，请点击「发布页」手动下载。</div>`;
       }
@@ -1442,7 +1465,7 @@ function renderUpdateModal(): string {
             ? "已授权，继续安装"
             : snapshot?.platform === "ios"
               ? "前往下载安装包"
-              : "立即下载并更新"
+              : "立即更新"
       }</button>`
     : `<button id="update-recheck-btn" class="btn primary" type="button" ${disablePrimary ? "disabled" : ""}>${
         updateState.checking ? "检查中..." : "重新检查"
@@ -1459,7 +1482,7 @@ function renderUpdateModal(): string {
         ${versionRow}
         ${bodyHtml}
         <div class="modal-footer">
-          <button id="modal-cancel-btn" class="btn" type="button" ${updateState.installing ? "disabled" : ""}>关闭</button>
+          <button id="modal-cancel-btn" class="btn" type="button" ${updateState.installing ? "disabled" : ""}>${hasUpdate ? "暂不更新" : "关闭"}</button>
           ${pageBtn}
           ${primaryBtn}
         </div>
@@ -1764,7 +1787,7 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
                 )
                 .join("")}
             </div>
-            <div class="modal-hint">防多账号风控：全账号探测最少间隔 3 分钟、逐个错峰（同平台间隔更长）、周期轮次不反复探未登录账号；群聊同平台账号串行发送。设为 0 则仅手动刷新。</div>
+            <div class="modal-hint">防多账号风控：全账号探测最少间隔 3 分钟、逐个错峰、周期轮次不反复探未登录账号；群聊同平台账号串行发送。Muse 加强防护：单号探测最少隔 10 分钟、Muse 号之间错峰 45 秒、登录校验 5 分钟一次且只发一个请求、额度 15 分钟一次、群聊 Muse 号发送至少隔 45 秒、异常/限流自动退避不连打。设为 0 则仅手动刷新。</div>
           </div>
           <div class="setting-field">
             <div class="setting-field-head">
@@ -6392,6 +6415,16 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document.querySelector("#modal-cancel-btn")?.addEventListener("click", async () => {
     if (modal.kind === "update" && updateState.installing) return;
+    // 暂不更新：记住这个版本，静默检查不再重复弹窗；手动点「新版本」仍可更新。
+    if (modal.kind === "update" && updateState.result?.hasUpdate) {
+      updateState.notifiedVersion = updateState.result.latestVersion;
+      try {
+        localStorage.setItem(
+          "zhiqun_update_dismissed_version",
+          updateState.result.latestVersion
+        );
+      } catch {}
+    }
     if (
       modal.kind === "sync" &&
       (modal.lanShareBusy ||

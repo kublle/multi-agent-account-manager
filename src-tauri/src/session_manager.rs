@@ -67,6 +67,17 @@ const ACCOUNT_PROBE_MIN_INTERVAL_MS: u64 = 180_000;
 /// 安卓逐账号探测错峰间隔：同平台账号间隔更长，不同平台也留间隔。
 const ACCOUNT_PROBE_GAP_SAME_PROVIDER_MS: u64 = 8_000;
 const ACCOUNT_PROBE_GAP_OTHER_PROVIDER_MS: u64 = 2_500;
+/// Muse 加强防护（爹爹指定重点）：Muse 账号比其他平台更保守。
+/// 单个 Muse 账号后台探测最少间隔 10 分钟（手动同步也只放宽到 5 分钟），
+/// 避免多 Muse 号在同一出口下被周期性批量加载首页/校验登录。
+const MUSE_PROBE_MIN_INTERVAL_MS: u64 = 600_000;
+const MUSE_PROBE_FORCE_MIN_INTERVAL_MS: u64 = 300_000;
+/// Muse 账号之间探测错峰：同为 Muse 间隔 45 秒，Muse 与其他平台相邻也留 20 秒。
+const MUSE_PROBE_GAP_MS: u64 = 45_000;
+const MUSE_PROBE_GAP_OTHER_MS: u64 = 20_000;
+/// 群聊里 Muse 账号发送启动最小间隔（串行锁之外再加冷却）：
+/// 上一个 Muse 号刚答完，下一个不立刻顶上，避免同 IP 连续密集发消息。
+const MUSE_GROUP_SEND_MIN_GAP_MS: u64 = 45_000;
 /// 流式快照节流（毫秒）：原 1500ms 让首字/增量最迟晚 1.5 秒才上屏；
 /// 350ms 约每成员 3 帧/秒，配合前端 150ms 合并渲染，早显示且不压垮主线程。
 const GROUP_STREAM_EMIT_THROTTLE_MS: u64 = 350;
@@ -724,39 +735,40 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
     window.__maamVerifySession = async (force) => {
       if (authCheck.inflight) return;
       const now = Date.now();
-      if (!force && authCheck.checkedAt && now - authCheck.checkedAt < 12000) return;
+      const curHost0 = (location.hostname || '').toLowerCase();
+      const isMuseHost = curHost0 === 'muse.ai' || curHost0.endsWith('.muse.ai');
+      // Muse 加强：登录校验最少间隔 5 分钟，强制校验也最少隔 60 秒；
+      // 遇到 429/限流进入退避期，期间不再校验，避免雪上加霜触发风控。
+      if (authCheck.backoffUntil && now < authCheck.backoffUntil) return;
+      const verifyMinGap = isMuseHost ? (force ? 60000 : 300000) : (force ? 0 : 12000);
+      if (authCheck.checkedAt && now - authCheck.checkedAt < verifyMinGap) return;
       const curHost = (location.hostname || '').toLowerCase();
       const fetchFn = typeof origFetch === 'function' ? origFetch : window.fetch;
       if (typeof fetchFn !== 'function') return;
       authCheck.inflight = true;
       try {
         if (curHost === 'muse.ai' || curHost.endsWith('.muse.ai')) {
-          const r1 = await fetchFn.call(window, '/api/client-version', {
-            credentials: 'same-origin',
+          // Muse 只发一个校验请求（去掉原来的 client-version 前置请求，请求数减半）。
+          const r2 = await fetchFn.call(window, '/api/auth/check', {
+            method: 'POST',
+            credentials: 'include',
             cache: 'no-store',
             headers: { Accept: 'application/json' }
           });
-          if (r1 && r1.status === 401) {
-            markAuthInvalid('client_version_401');
+          if (r2 && (r2.status === 401 || r2.status === 403)) {
+            markAuthInvalid('auth_check_' + r2.status);
             return;
           }
-          if (r1 && r1.ok) {
-            try { r1.clone().text().then(inspectText).catch(() => {}); } catch (_) {}
-            const r2 = await fetchFn.call(window, '/api/auth/check', {
-              method: 'POST',
-              credentials: 'include',
-              cache: 'no-store',
-              headers: { Accept: 'application/json' }
-            });
-            if (r2 && (r2.status === 401 || r2.status === 403)) {
-              markAuthInvalid('auth_check_' + r2.status);
-              return;
-            }
-            if (r2 && r2.ok) {
-              try { r2.clone().text().then(inspectText).catch(() => {}); } catch (_) {}
-              markAuthOk();
-              return;
-            }
+          if (r2 && r2.status === 429) {
+            // 被限流：退避 15 分钟，不判未登录、不连打。
+            authCheck.backoffUntil = Date.now() + 900000;
+            authCheck.checkedAt = Date.now();
+            return;
+          }
+          if (r2 && r2.ok) {
+            try { r2.clone().text().then(inspectText).catch(() => {}); } catch (_) {}
+            markAuthOk();
+            return;
           }
           authCheck.checkedAt = Date.now();
           return;
@@ -788,7 +800,13 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
     window.__maamRefreshBackendQuota = async (force) => {
       if (window.__maamQuotaInflight) return;
       const now = Date.now();
-      if (!force && window.__maamQuotaFetchedAt && now - window.__maamQuotaFetchedAt < 90000) return;
+      const quotaHost = (location.hostname || '').toLowerCase();
+      const isMuseQuota = quotaHost === 'muse.ai' || quotaHost.endsWith('.muse.ai');
+      // Muse 额度最少 15 分钟拉一次，强制刷新也最少隔 5 分钟；
+      // 限流退避期内不拉额度。额度慢一点没关系，账号安全优先。
+      if (isMuseQuota && authCheck.backoffUntil && now < authCheck.backoffUntil) return;
+      const quotaMinGap = isMuseQuota ? (force ? 300000 : 900000) : (force ? 0 : 90000);
+      if (window.__maamQuotaFetchedAt && now - window.__maamQuotaFetchedAt < quotaMinGap) return;
       const curHost = (location.hostname || '').toLowerCase();
       if (curHost === 'app.hark.com' || curHost.endsWith('.hark.com')) {
         window.__maamQuotaInflight = true;
@@ -844,7 +862,7 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
         if (!tp) return;
         if (!window.__maamSubModId && !window.__maamPreloadModId && !window.__maamScriptsScanned) {
           window.__maamScriptsScanned = true;
-          const scripts = Array.from(document.querySelectorAll('script[src*="/_next/static/"]'));
+          const scripts = Array.from(document.querySelectorAll('script[src*="/_next/static/"]')).slice(0, 8);
           for (const sc of scripts) {
             if (!sc.src) continue;
             try {
@@ -968,7 +986,7 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
                   }
                 }
                 if (callServerFn) {
-                  for (const aid of window.__maamProfileActions) {
+                  for (const aid of window.__maamProfileActions.slice(0, 2)) {
                     try {
                       const actRes = await callServerFn(aid, []);
                       inspectNode(actRes, 0, true);
@@ -1139,9 +1157,10 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
                 clearTimeout(window.__maamPostChatTimer);
                 window.__maamPostChatTimer = setTimeout(() => {
                   if (typeof window.__maamRefreshBackendQuota === 'function') {
-                    window.__maamRefreshBackendQuota(true);
+                    // 聊完不立刻强制拉额度（Muse 加强）：延后且走节流。
+                    window.__maamRefreshBackendQuota(false);
                   }
-                }, 8000);
+                }, 90000);
               }
             } catch (_) {}
           }).catch(() => {});
@@ -4407,6 +4426,10 @@ struct InnerState {
   #[cfg_attr(not(desktop), allow(dead_code))]
   account_cooldown_until_ms: HashMap<AccountKey, u64>,
   account_page_errors: HashMap<AccountKey, String>,
+  /// Muse 单账号上次后台探测时间（加强节流用）。
+  muse_last_probe_at_ms: HashMap<AccountKey, u64>,
+  /// 群聊各平台上次发送启动时间（Muse 发送冷却用）。
+  group_provider_last_start_ms: HashMap<ProviderId, u64>,
   cookie_identity_hints: HashMap<AccountKey, String>,
   pending_external_auth: Option<PendingExternalAuth>,
   notice: Option<String>,
@@ -4505,6 +4528,8 @@ impl SessionManager {
         account_last_assigned_ms: HashMap::new(),
         account_cooldown_until_ms: HashMap::new(),
         account_page_errors: HashMap::new(),
+        muse_last_probe_at_ms: HashMap::new(),
+        group_provider_last_start_ms: HashMap::new(),
         cookie_identity_hints: HashMap::new(),
         pending_external_auth: None,
         notice: loaded.startup_notice,
@@ -7405,7 +7430,12 @@ impl SessionManager {
           // 错峰：账号之间留间隔，同平台更长；再加按账号稳定的小抖动，
           // 避免所有账号在同一秒整齐地请求各平台。
           if let Some(prev) = &prev_provider {
-            let base = if *prev == key.provider_id {
+            // Muse 加强错峰：两个 Muse 号之间 45 秒，Muse 与其他平台相邻 20 秒。
+            let base = if prev.is_muse() && key.provider_id.is_muse() {
+              MUSE_PROBE_GAP_MS
+            } else if prev.is_muse() || key.provider_id.is_muse() {
+              MUSE_PROBE_GAP_OTHER_MS
+            } else if *prev == key.provider_id {
               ACCOUNT_PROBE_GAP_SAME_PROVIDER_MS
             } else {
               ACCOUNT_PROBE_GAP_OTHER_PROVIDER_MS
@@ -7423,7 +7453,7 @@ impl SessionManager {
           } else {
             #[cfg(target_os = "android")]
             mgr
-              .sync_android_account_quota_probe(&app_handle, &key)
+              .sync_android_account_quota_probe(&app_handle, &key, force)
               .await;
           }
         }
@@ -7450,21 +7480,40 @@ impl SessionManager {
       #[cfg(target_os = "macos")]
       let warm_set: HashSet<AccountKey> = warm_targets.iter().map(|(k, _, _)| k.clone()).collect();
 
+      let mut prev_warm_provider: Option<ProviderId> = None;
       for (idx, (key, wv_label, vid)) in warm_targets.into_iter().enumerate() {
         if idx > 0 {
-          tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+          // Muse 加强错峰：桌面保活校验时 Muse 号之间拉开间隔，不整齐连打。
+          let gap_ms = match &prev_warm_provider {
+            Some(prev) if prev.is_muse() && key.provider_id.is_muse() => MUSE_PROBE_GAP_MS,
+            Some(prev) if prev.is_muse() || key.provider_id.is_muse() => {
+              MUSE_PROBE_GAP_OTHER_MS
+            }
+            _ => 1200,
+          };
+          tokio::time::sleep(std::time::Duration::from_millis(gap_ms)).await;
         }
+        prev_warm_provider = Some(key.provider_id.clone());
         if let Some(wv) = app.get_webview(&wv_label) {
-          let _ = wv.eval(r#"(() => {
-            try {
-              if (typeof window.__maamVerifySession === 'function') {
-                window.__maamVerifySession(true);
-              }
-              if (typeof window.__maamRefreshBackendQuota === 'function') {
-                window.__maamRefreshBackendQuota(true);
-              }
-            } catch (_) {}
-          })()"#);
+          // Muse 不用 force 绕过节流：校验/额度都走页面内长间隔。
+          let force_js = if key.provider_id.is_muse() {
+            "false"
+          } else {
+            "true"
+          };
+          let eval_js = format!(
+            r#"(() => {{
+            try {{
+              if (typeof window.__maamVerifySession === 'function') {{
+                window.__maamVerifySession({force_js});
+              }}
+              if (typeof window.__maamRefreshBackendQuota === 'function') {{
+                window.__maamRefreshBackendQuota({force_js});
+              }}
+            }} catch (_) {{}}
+          }})()"#
+          );
+          let _ = wv.eval(&eval_js);
 
           let mgr = Arc::clone(self);
           let app_handle = app.clone();
@@ -12942,6 +12991,30 @@ impl SessionManager {
         }
       }
     };
+    // Muse 加强：串行之外再加发送冷却，两个 Muse 号启动发送至少隔 45 秒。
+    if !light && member_key.provider_id.is_muse() {
+      let wait_ms = {
+        let locked = self.inner.lock().await;
+        let last = locked
+          .group_provider_last_start_ms
+          .get(&member_key.provider_id)
+          .copied()
+          .unwrap_or(0);
+        let now = now_ms();
+        if last > 0 && now.saturating_sub(last) < MUSE_GROUP_SEND_MIN_GAP_MS {
+          MUSE_GROUP_SEND_MIN_GAP_MS - now.saturating_sub(last)
+        } else {
+          0
+        }
+      };
+      if wait_ms > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+      }
+      let mut locked = self.inner.lock().await;
+      locked
+        .group_provider_last_start_ms
+        .insert(member_key.provider_id.clone(), now_ms());
+    }
     let semaphore = if light {
       Arc::clone(&self.group_light_semaphore)
     } else {
@@ -13148,6 +13221,7 @@ impl SessionManager {
     self: &Arc<Self>,
     app: &AppHandle,
     member_key: &AccountKey,
+    force: bool,
   ) {
     let Some(spec) = resolve_provider(&member_key.provider_id) else {
       return;
@@ -13168,15 +13242,44 @@ impl SessionManager {
     let Ok(_guard) = member_lock.try_lock_owned() else {
       return;
     };
+    // Muse 加强节流：单账号后台探测最少隔 10 分钟（手动同步放宽到 5 分钟），
+    // 周期轮次/打开在线列表都不能把 Muse 号反复拉起来加载首页。
+    if member_key.provider_id.is_muse() {
+      let min_gap = if force {
+        MUSE_PROBE_FORCE_MIN_INTERVAL_MS
+      } else {
+        MUSE_PROBE_MIN_INTERVAL_MS
+      };
+      let now = now_ms();
+      let mut locked = self.inner.lock().await;
+      let last = locked
+        .muse_last_probe_at_ms
+        .get(member_key)
+        .copied()
+        .unwrap_or(0);
+      if last > 0 && now.saturating_sub(last) < min_gap {
+        return;
+      }
+      locked.muse_last_probe_at_ms.insert(member_key.clone(), now);
+    }
     let wrapped = format!(
       "{BACKGROUND_RAF_INIT_JS};\n{net};\n{IDENTITY_PROBE_JS}",
       net = crate::site_adapters::NET_HOOK_INIT_JS
     );
     let mut logged_out_hits = 0u32;
-    // 最多 3 次（未登录确认需 2 次）；异常不连打，退避 2.5s/5s 后降级等下一轮。
-    for attempt in 0..3 {
+    // 最多 3 次（未登录确认需 2 次）；异常不连打，退避后降级等下一轮。
+    // Muse 加强降级：最多 2 次，间隔 15 秒；加载异常/超时直接停本轮，
+    // 不反复重载 muse.ai 首页。
+    let is_muse = member_key.provider_id.is_muse();
+    let max_attempts = if is_muse { 2 } else { 3 };
+    for attempt in 0..max_attempts {
       if attempt > 0 {
-        tokio::time::sleep(std::time::Duration::from_millis(2500u64 << (attempt - 1))).await;
+        let backoff = if is_muse {
+          15_000
+        } else {
+          2500u64 << (attempt - 1)
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(backoff)).await;
       }
       let Ok(resp) = tokio::time::timeout(
         std::time::Duration::from_millis(20_000),
@@ -13194,10 +13297,16 @@ impl SessionManager {
       .await
       else {
         logged_out_hits = 0;
+        if is_muse {
+          return;
+        }
         continue;
       };
       let Ok(resp) = resp else {
         logged_out_hits = 0;
+        if is_muse {
+          return;
+        }
         continue;
       };
       let parsed = serde_json::from_str::<String>(&resp.result)

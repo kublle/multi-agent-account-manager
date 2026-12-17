@@ -325,6 +325,22 @@ async fn fetch_text_with_status(
   }
 }
 
+/// 内置版本优化说明：发布说明为空/过短时兜底展示，
+/// 保证推送更新弹窗一定能显示本版本优化了什么，让用户看完再选择更新。
+fn builtin_release_notes(version: &str) -> Option<&'static str> {
+  match clean_version(version) {
+    "0.4.8" => Some(
+      "本次优化内容：\n\
+       - 多账号防风控：全账号探测最少间隔 3 分钟、逐个错峰、异常降级不连打\n\
+       - Muse 加强防护：单号探测最少隔 10 分钟、Muse 号之间错峰 45 秒\n\
+       - Muse 登录校验 5 分钟一次且只发一个请求，额度 15 分钟一次\n\
+       - 群聊同平台账号串行发送，Muse 号发送至少隔 45 秒\n\
+       - 推送更新先显示本版本优化内容，由你选择立即更新或暂不更新",
+    ),
+    _ => None,
+  }
+}
+
 pub async fn check_for_updates(app: &AppHandle) -> Result<UpdateCheckResult, String> {
   let current_version = app.package_info().version.to_string();
   let platform_key = crate::platform::current_platform_name();
@@ -380,7 +396,16 @@ pub async fn check_for_updates(app: &AppHandle) -> Result<UpdateCheckResult, Str
       latest_version
     },
     has_update,
-    release_notes: release.body.unwrap_or_default(),
+    release_notes: {
+      let body = release.body.unwrap_or_default();
+      if body.trim().chars().count() >= 20 {
+        body
+      } else {
+        builtin_release_notes(&latest_version)
+          .map(str::to_string)
+          .unwrap_or(body)
+      }
+    },
     pub_date: release.published_at,
     download_url: asset.map(|a| {
       if a.url.is_empty() { a.browser_download_url.clone() } else { a.url.clone() }

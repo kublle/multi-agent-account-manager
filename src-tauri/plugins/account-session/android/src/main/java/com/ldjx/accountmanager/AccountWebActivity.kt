@@ -760,7 +760,7 @@ class AccountWebActivity : AppCompatActivity() {
                   }
                   return '';
                 };
-                if ((host === 'muse.ai' || host.endsWith('.muse.ai')) && !window.__maamQuotaInflight && (!window.__maamQuotaFetchedAt || Date.now() - window.__maamQuotaFetchedAt > 90000)) {
+                if ((host === 'muse.ai' || host.endsWith('.muse.ai')) && !window.__maamQuotaInflight && (!window.__maamQuotaFetchedAt || Date.now() - window.__maamQuotaFetchedAt > 900000)) {
                   const tpGlobal = globalThis.TURBOPACK;
                   if (tpGlobal && !Array.isArray(tpGlobal) && typeof tpGlobal.push === 'function') {
                     window.__maamQuotaInflight = true;
@@ -775,14 +775,18 @@ class AccountWebActivity : AppCompatActivity() {
                         if (!window.__maamSubActionId && !window.__maamScriptsScanned) {
                           window.__maamScriptsScanned = true;
                           const fetchFn = window.__maamOrigFetch || window.fetch;
+                          // Muse 加强：最多扫 8 个脚本，找到就停，不整页脚本连拉。
+                          let scannedScripts = 0;
                           for (const sc of document.querySelectorAll('script[src*="/_next/static/"]')) {
                             if (!sc.src) continue;
+                            if (++scannedScripts > 8) break;
                             try {
                               const txt = await fetchFn.call(window, sc.src, { cache: 'force-cache' }).then((r) => r.text());
                               const mPre = txt.match(/\.A\((\d+)\)\.then\(\(\{preloadHatchSettingsData\b/);
                               if (mPre) window.__maamPreloadModId = parseInt(mPre[1], 10);
                               const mAct = txt.match(/createServerReference\)\("([0-9a-f]{32,64})"[^)]*"fetchSubscriptionAction"\)/);
                               if (mAct) window.__maamSubActionId = mAct[1];
+                              if (window.__maamPreloadModId && window.__maamSubActionId) break;
                             } catch (_) {}
                           }
                         }
