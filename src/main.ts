@@ -3525,6 +3525,10 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
         ].join(" ")
       : "点名";
 
+  // 排队位置：@排队时显示第几位，用户看得见没丢、不用误以为没反应
+  const queuedMsgIds = activeGroup.messages
+    .filter((m) => m.status === "queued")
+    .map((m) => m.id);
   const msgsHtml =
     activeGroup.messages.length === 0
       ? `
@@ -3570,9 +3574,10 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
                   : `data-open-ext-agent-id="${escapeHtml(senderKey.uuid)}"`
                 : `data-jump-provider="${escapeHtml(senderKey.providerId)}" data-jump-uuid="${escapeHtml(senderKey.uuid)}"`
               : "";
+            const queuePos = queuedMsgIds.indexOf(msg.id) + 1;
             const statusPill =
               msg.status === "queued"
-                ? `<span class="group-status-pill queued">排队中…</span>`
+                ? `<span class="group-status-pill queued">排队中${queuePos > 0 ? `·第${queuePos}位` : "…"}</span>`
                 : msg.status === "sending"
                   ? `<span class="group-status-pill sending">投递中…</span>`
                   : msg.status === "streaming"

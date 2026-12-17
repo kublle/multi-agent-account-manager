@@ -14771,19 +14771,23 @@ impl SessionManager {
     let mut last_transient = false;
     let mut poll_tick = 0usize;
     let mut unchanged_ticks = 0usize;
-    // 自适应轮询：原固定 2 秒（含首轮先睡 2 秒）让首字与完成判定平均晚约
-    // 1~2 秒。现首轮 350ms 抢首字，文本在变 700ms，久无变化退到 1200ms；
-    // 上限仍远低于旧 900ms 全程高频（双成员重型 DOM 脚本曾压满主线程），
-    // 且流式快照已节流。总时长按 deadline 算，eval 耗时计入。
+    let mut eval_fail_streak = 0usize;
+    // 自适应轮询：首轮 180ms 抢首字，文本在变 400ms，久无变化退到 1100ms
+    // 减少长思考时重型 DOM 脚本对主线程的占用；eval 连续失败（页面挂起/
+    // 跳转中）按 700→1400ms 退避，不高频打挂起页面。总时长按 deadline 算。
     while std::time::Instant::now() < turn_deadline {
       let poll_wait_ms = if poll_tick == 0 {
         180
-      } else if unchanged_ticks >= 4 {
-        900
+      } else if eval_fail_streak >= 3 {
+        1400
+      } else if eval_fail_streak >= 1 {
+        700
+      } else if unchanged_ticks >= 6 {
+        1100
       } else if last_text.is_empty() {
-        350
+        320
       } else {
-        450
+        400
       };
       poll_tick += 1;
       let remaining = turn_deadline.saturating_duration_since(std::time::Instant::now());
@@ -14795,11 +14799,14 @@ impl SessionManager {
         break;
       }
       let Ok(resp) = eval(poll_js.clone(), remaining_ms.min(15_000)).await else {
+        eval_fail_streak = eval_fail_streak.saturating_add(1);
         continue;
       };
       let Some(res) = parse(&resp.result) else {
+        eval_fail_streak = eval_fail_streak.saturating_add(1);
         continue;
       };
+      eval_fail_streak = 0;
       let state = res.get("state").and_then(|v| v.as_str()).unwrap_or("streaming");
       let is_transient = res.get("transient").and_then(|v| v.as_bool()).unwrap_or(false);
       let raw_text = res
