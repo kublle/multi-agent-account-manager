@@ -393,7 +393,7 @@ pub async fn check_for_updates(app: &AppHandle) -> Result<UpdateCheckResult, Str
     latest_version: if latest_version.is_empty() {
       current_version
     } else {
-      latest_version
+      latest_version.clone()
     },
     has_update,
     release_notes: {
