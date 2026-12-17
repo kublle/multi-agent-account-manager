@@ -1764,7 +1764,7 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
                 )
                 .join("")}
             </div>
-            <div class="modal-hint">窗口切回与定时检查均受此间隔限制；设为 0 则仅手动刷新。</div>
+            <div class="modal-hint">防多账号风控：全账号探测最少间隔 3 分钟、逐个错峰（同平台间隔更长）、周期轮次不反复探未登录账号；群聊同平台账号串行发送。设为 0 则仅手动刷新。</div>
           </div>
           <div class="setting-field">
             <div class="setting-field-head">
@@ -6889,7 +6889,7 @@ async function bootstrap(): Promise<void> {
   let lastAuthProbeAt = 0;
   const probeAuthRealtime = () => {
     const now = Date.now();
-    if (now - lastAuthProbeAt < 60_000) return;
+    if (now - lastAuthProbeAt < 180_000) return; // 防风控：全账号探测最少间隔3分钟
     lastAuthProbeAt = now;
     void callCommand("trigger_quota_sync").catch(() => {});
   };

@@ -60,6 +60,13 @@ const GROUP_POLL_DEADLINE_SECS: u64 = 180;
 /// 成员锁 + 工作信号量的排队总上限（秒）：超时消息落 Error 并释放，
 /// 绝不让 Queued/Sending 消息无限等锁。
 const GROUP_QUEUE_ACQUIRE_TIMEOUT_SECS: u64 = 180;
+/// 防多账号风控（合规节流，不伪造指纹/不绕过验证）：
+/// 全账号探测轮次最小间隔。打开在线列表/回前台/手动同步都走同一冷却，
+/// 避免几十个账号短时间内反复加载各平台首页。
+const ACCOUNT_PROBE_MIN_INTERVAL_MS: u64 = 180_000;
+/// 安卓逐账号探测错峰间隔：同平台账号间隔更长，不同平台也留间隔。
+const ACCOUNT_PROBE_GAP_SAME_PROVIDER_MS: u64 = 8_000;
+const ACCOUNT_PROBE_GAP_OTHER_PROVIDER_MS: u64 = 2_500;
 /// 流式快照节流（毫秒）：原 1500ms 让首字/增量最迟晚 1.5 秒才上屏；
 /// 350ms 约每成员 3 帧/秒，配合前端 150ms 合并渲染，早显示且不压垮主线程。
 const GROUP_STREAM_EMIT_THROTTLE_MS: u64 = 350;
@@ -1289,8 +1296,8 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
       } catch (_) {}
     };
     window.__maamProbeQuota = probeQuota;
-    setTimeout(probeQuota, 4000);
-    setInterval(probeQuota, 300000);
+    setTimeout(probeQuota, 20000);
+    setInterval(probeQuota, 900000);
     const capture = (el) => {
       if (!el || typeof el.value !== 'string') return;
       const v = el.value.trim();
@@ -4367,6 +4374,9 @@ fn evaluate_account_quota(acc: &AccountRecord) -> AccountQuotaEval {
 /// 群聊成员执行槽位：成员锁（同成员不并发，含小豆/API/CLI）+ 工作信号量。
 struct GroupMemberSlot {
   _member_guard: tokio::sync::OwnedMutexGuard<()>,
+  /// 同平台串行锁（仅网页成员）：同平台多账号同一时刻只发一个，
+  /// 避免同一出口 IP 下多账号并发请求触发平台限流/风控。
+  _provider_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
   _permit: tokio::sync::OwnedSemaphorePermit,
 }
 
@@ -4388,6 +4398,8 @@ struct InnerState {
   group_context_synced: HashMap<(String, AccountKey), (u64, u64)>,
   #[cfg_attr(not(desktop), allow(dead_code))]
   group_member_locks: HashMap<AccountKey, Arc<tokio::sync::Mutex<()>>>,
+  #[cfg_attr(not(desktop), allow(dead_code))]
+  group_provider_locks: HashMap<ProviderId, Arc<tokio::sync::Mutex<()>>>,
   #[cfg_attr(not(desktop), allow(dead_code))]
   group_channel_last_account: HashMap<(String, ProviderId), AccountKey>,
   #[cfg_attr(not(desktop), allow(dead_code))]
@@ -4488,6 +4500,7 @@ impl SessionManager {
         in_flight_group_members: HashMap::new(),
         group_context_synced: HashMap::new(),
         group_member_locks: HashMap::new(),
+        group_provider_locks: HashMap::new(),
         group_channel_last_account: HashMap::new(),
         account_last_assigned_ms: HashMap::new(),
         account_cooldown_until_ms: HashMap::new(),
@@ -7326,11 +7339,16 @@ impl SessionManager {
         locked.store.settings.silent_sync_interval_mins,
       )
     };
-    if !force {
-      if interval_mins == 0 {
-        return;
-      }
-      let cooldown_ms = (interval_mins as u64) * 60_000;
+    if !force && interval_mins == 0 {
+      return;
+    }
+    {
+      // 手动/打开在线列表也不能绕过最小间隔：全账号连探是多账号风控高风险行为。
+      let cooldown_ms = if force {
+        ACCOUNT_PROBE_MIN_INTERVAL_MS
+      } else {
+        ((interval_mins as u64) * 60_000).max(ACCOUNT_PROBE_MIN_INTERVAL_MS)
+      };
       let last = self.last_sync_timestamp.load(Ordering::SeqCst);
       if now > last && now - last < cooldown_ms {
         return;
@@ -7358,6 +7376,9 @@ impl SessionManager {
           .accounts
           .iter()
           .filter(|a| a.provider_id.as_str() != "codex")
+          // 周期轮次不反复探未登录账号的登录页（无用户操作不会自行恢复）；
+          // 手动同步（force）仍全探，用户刚登录完可立即确认。
+          .filter(|a| force || a.auth_state != AuthState::LoggedOut)
           .map(|a| {
             // 未确认最先探、已登录次之、未登录最后，状态尽快收敛
             let rank = match a.auth_state {
@@ -7379,7 +7400,24 @@ impl SessionManager {
       let mgr = Arc::clone(self);
       let app_handle = app.clone();
       tauri::async_runtime::spawn(async move {
+        let mut prev_provider: Option<ProviderId> = None;
         for (_, key) in account_keys {
+          // 错峰：账号之间留间隔，同平台更长；再加按账号稳定的小抖动，
+          // 避免所有账号在同一秒整齐地请求各平台。
+          if let Some(prev) = &prev_provider {
+            let base = if *prev == key.provider_id {
+              ACCOUNT_PROBE_GAP_SAME_PROVIDER_MS
+            } else {
+              ACCOUNT_PROBE_GAP_OTHER_PROVIDER_MS
+            };
+            let jitter = key
+              .uuid
+              .bytes()
+              .fold(0u64, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u64))
+              % 1_500;
+            tokio::time::sleep(std::time::Duration::from_millis(base + jitter)).await;
+          }
+          prev_provider = Some(key.provider_id.clone());
           if key.provider_id.is_xiaodou() {
             mgr.sync_xiaodou_quota_once(&app_handle, &key).await;
           } else {
@@ -12874,6 +12912,36 @@ impl SessionManager {
           return None;
         }
       };
+    // 同平台网页成员串行：排队等同平台上一账号答完再发，不并发打同一平台。
+    let provider_guard = if light {
+      None
+    } else {
+      let provider_lock = {
+        let mut locked = self.inner.lock().await;
+        Arc::clone(
+          locked
+            .group_provider_locks
+            .entry(member_key.provider_id.clone())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
+      };
+      match tokio::time::timeout_at(queue_deadline, provider_lock.lock_owned()).await {
+        Ok(guard) => Some(guard),
+        Err(_) => {
+          drop(member_guard);
+          self.release_group_member_slot(app, member_key).await;
+          self
+            .fail_group_message(
+              app,
+              group_id,
+              msg_id,
+              "同平台账号正在回复，排队超时已取消本轮发送，请稍后重试".to_string(),
+            )
+            .await;
+          return None;
+        }
+      }
+    };
     let semaphore = if light {
       Arc::clone(&self.group_light_semaphore)
     } else {
@@ -12884,6 +12952,7 @@ impl SessionManager {
     {
       Ok(Ok(permit)) => permit,
       _ => {
+        drop(provider_guard);
         drop(member_guard);
         self.release_group_member_slot(app, member_key).await;
         self
@@ -12899,6 +12968,7 @@ impl SessionManager {
     };
     Some(GroupMemberSlot {
       _member_guard: member_guard,
+      _provider_guard: provider_guard,
       _permit: permit,
     })
   }
@@ -13103,10 +13173,10 @@ impl SessionManager {
       net = crate::site_adapters::NET_HOOK_INIT_JS
     );
     let mut logged_out_hits = 0u32;
-    for attempt in 0..5 {
+    // 最多 3 次（未登录确认需 2 次）；异常不连打，退避 2.5s/5s 后降级等下一轮。
+    for attempt in 0..3 {
       if attempt > 0 {
-        // 网络不稳定退避重试：1.2s/2.4s/4.8s/9.6s，不因一次掉线判离线
-        tokio::time::sleep(std::time::Duration::from_millis(1200u64 << (attempt - 1))).await;
+        tokio::time::sleep(std::time::Duration::from_millis(2500u64 << (attempt - 1))).await;
       }
       let Ok(resp) = tokio::time::timeout(
         std::time::Duration::from_millis(20_000),
