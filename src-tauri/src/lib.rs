@@ -202,6 +202,16 @@ async fn trigger_quota_sync(
   Ok(mgr.get_snapshot().await)
 }
 
+/// 标题行刷新按钮：只刷新当前平台账号状态与额度（后端防风控节流错峰）。
+#[tauri::command]
+async fn trigger_provider_quota_sync(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  provider_id: String,
+) -> Result<ManagerSnapshot, String> {
+  mgr.trigger_provider_quota_sync(&app, &provider_id).await
+}
+
 #[tauri::command]
 async fn test_account_proxy(
   mgr: State<'_, Arc<SessionManager>>,
@@ -856,6 +866,7 @@ pub fn run() {
       resolve_uuid_conflict,
       dismiss_notice,
       trigger_quota_sync,
+      trigger_provider_quota_sync,
       update_app_settings,
       select_group_chat,
       create_group_chat,

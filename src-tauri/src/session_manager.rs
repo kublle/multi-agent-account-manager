@@ -4428,6 +4428,8 @@ struct InnerState {
   account_page_errors: HashMap<AccountKey, String>,
   /// Muse 单账号上次后台探测时间（加强节流用）。
   muse_last_probe_at_ms: HashMap<AccountKey, u64>,
+  /// 各平台上次手动刷新（标题行刷新按钮）时间，防连点连打。
+  provider_last_refresh_at_ms: HashMap<ProviderId, u64>,
   /// 群聊各平台上次发送启动时间（Muse 发送冷却用）。
   group_provider_last_start_ms: HashMap<ProviderId, u64>,
   cookie_identity_hints: HashMap<AccountKey, String>,
@@ -4529,6 +4531,7 @@ impl SessionManager {
         account_cooldown_until_ms: HashMap::new(),
         account_page_errors: HashMap::new(),
         muse_last_probe_at_ms: HashMap::new(),
+        provider_last_refresh_at_ms: HashMap::new(),
         group_provider_last_start_ms: HashMap::new(),
         cookie_identity_hints: HashMap::new(),
         pending_external_auth: None,
@@ -7356,6 +7359,107 @@ impl SessionManager {
   }
 
   pub async fn trigger_silent_sync(self: &Arc<Self>, app: &AppHandle, force: bool) {
+    self.trigger_silent_sync_scoped(app, force, None).await;
+  }
+
+  /// 标题行刷新按钮：只刷新当前平台账号的状态与额度。
+  /// 防风控节流：同平台冷却 Muse 5 分钟、其他平台 3 分钟，连点只提示不连打；
+  /// 探测仍走逐个错峰路径（Muse 号之间 45 秒、其他同平台 8 秒），不并发打同一平台。
+  pub async fn trigger_provider_quota_sync(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    raw_provider: &str,
+  ) -> Result<ManagerSnapshot, String> {
+    let provider_id = ProviderId::parse(raw_provider).ok_or_else(|| "无效的服务标识".to_string())?;
+    let now = now_ms();
+    let cooldown_ms = if provider_id.is_muse() {
+      MUSE_PROBE_FORCE_MIN_INTERVAL_MS
+    } else {
+      ACCOUNT_PROBE_MIN_INTERVAL_MS
+    };
+    let notice = {
+      let mut locked = self.inner.lock().await;
+      let total = locked
+        .store
+        .accounts
+        .iter()
+        .filter(|a| a.provider_id == provider_id)
+        .count();
+      if total == 0 {
+        "当前平台暂无账号，无需刷新".to_string()
+      } else if self.sync_in_flight.load(Ordering::SeqCst) {
+        "上一轮状态刷新还在错峰进行中，稍后再刷新（防风控不叠加探测）".to_string()
+      } else {
+        let last = locked
+          .provider_last_refresh_at_ms
+          .get(&provider_id)
+          .copied()
+          .unwrap_or(0);
+        // Muse 单号刚探测过的会被单号节流跳过；全部账号都在节流内就直接提示，
+        // 不假装已刷新。
+        let muse_all_throttled = provider_id.is_muse()
+          && locked
+            .store
+            .accounts
+            .iter()
+            .filter(|a| a.provider_id == provider_id)
+            .all(|a| {
+              let key = AccountKey {
+                provider_id: a.provider_id.clone(),
+                uuid: a.uuid.clone(),
+              };
+              locked
+                .muse_last_probe_at_ms
+                .get(&key)
+                .is_some_and(|t| now.saturating_sub(*t) < MUSE_PROBE_FORCE_MIN_INTERVAL_MS)
+            });
+        if last > 0 && now.saturating_sub(last) < cooldown_ms {
+          let remain_mins = (cooldown_ms - now.saturating_sub(last)).div_ceil(60_000);
+          format!("防风控节流：当前平台刚刷新过，约 {remain_mins} 分钟后再刷新")
+        } else if muse_all_throttled {
+          "防风控节流：Muse 账号刚探测过，约 5 分钟后再刷新".to_string()
+        } else {
+          locked
+            .provider_last_refresh_at_ms
+            .insert(provider_id.clone(), now);
+          let gap_secs = if provider_id.is_muse() {
+            MUSE_PROBE_GAP_MS / 1000
+          } else {
+            ACCOUNT_PROBE_GAP_SAME_PROVIDER_MS / 1000
+          };
+          format!(
+            "已开始刷新当前平台 {total} 个账号的状态与额度，防风控错峰 {gap_secs} 秒逐个更新{}",
+            if provider_id.is_muse() {
+              "，刚探测过的自动跳过"
+            } else {
+              ""
+            }
+          )
+        }
+      }
+    };
+    let accepted = notice.starts_with("已开始刷新");
+    if accepted {
+      // 后台跑：桌面错峰间隔长，不能堵住命令返回。
+      let mgr = Arc::clone(self);
+      let app_handle = app.clone();
+      tauri::async_runtime::spawn(async move {
+        mgr
+          .trigger_silent_sync_scoped(&app_handle, true, Some(provider_id))
+          .await;
+      });
+    }
+    let mut locked = self.inner.lock().await;
+    locked.notice = Some(notice);
+    Ok(Self::snapshot_from_locked(&locked))
+  }
+
+  async fn trigger_silent_sync_scoped(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    force: bool,
+    scope: Option<ProviderId>,
+  ) {
     let now = now_ms();
     let (isolate_same_proxy, interval_mins) = {
       let locked = self.inner.lock().await;
@@ -7367,8 +7471,10 @@ impl SessionManager {
     if !force && interval_mins == 0 {
       return;
     }
-    {
+    if scope.is_none() {
       // 手动/打开在线列表也不能绕过最小间隔：全账号连探是多账号风控高风险行为。
+      // 按平台刷新已在入口做过同平台冷却，这里不再叠加全账号冷却，
+      // 但会更新 last_sync_timestamp，推迟下一轮全账号探测。
       let cooldown_ms = if force {
         ACCOUNT_PROBE_MIN_INTERVAL_MS
       } else {
@@ -7379,6 +7485,14 @@ impl SessionManager {
         return;
       }
     }
+    // 防重入：上一轮探测没跑完不叠加新一轮，避免后台页互相抢、状态来回跳。
+    if self
+      .sync_in_flight
+      .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+      .is_err()
+    {
+      return;
+    }
     self.last_sync_timestamp.store(now, Ordering::SeqCst);
 
     #[cfg(not(desktop))]
@@ -7386,20 +7500,13 @@ impl SessionManager {
       let _ = isolate_same_proxy;
       // 安卓此前这里是空转：手动同步/周期同步什么都不做，额度永远不更新。
       // 现在：小豆走原生额度接口（便宜，周期也跑）；周期/手动都逐个走后台探针路径实时检测登录态。全部后台串行，不阻塞调用方。
-      // 防重入：上一轮实时探测没跑完不叠加新一轮，避免后台页互相抢、状态来回跳
-      if self
-        .sync_in_flight
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-      {
-        return;
-      }
       let mut account_keys: Vec<(u8, AccountKey)> = {
         let locked = self.inner.lock().await;
         locked
           .store
           .accounts
           .iter()
+          .filter(|a| scope.as_ref().is_none_or(|pid| &a.provider_id == pid))
           .filter(|a| a.provider_id.as_str() != "codex")
           // 周期轮次不反复探未登录账号的登录页（无用户操作不会自行恢复）；
           // 手动同步（force）仍全探，用户刚登录完可立即确认。
@@ -7472,6 +7579,7 @@ impl SessionManager {
         locked
           .warm_pool
           .iter()
+          .filter(|(k, _)| scope.as_ref().is_none_or(|pid| &k.provider_id == pid))
           .filter(|(k, _)| force || !isolate_same_proxy || active_key.as_ref() == Some(*k))
           .map(|(k, v)| (k.clone(), v.webview_label.clone(), v.view_instance_id))
           .collect::<Vec<_>>()
@@ -7589,6 +7697,7 @@ impl SessionManager {
             .store
             .accounts
             .iter()
+            .filter(|a| scope.as_ref().is_none_or(|pid| &a.provider_id == pid))
             .filter(|a| a.auth_state == AuthState::Authenticated)
             .map(|a| AccountKey {
               provider_id: a.provider_id.clone(),
@@ -7613,6 +7722,7 @@ impl SessionManager {
             .store
             .accounts
             .iter()
+            .filter(|a| scope.as_ref().is_none_or(|pid| &a.provider_id == pid))
             .filter(|a| a.provider_id.is_xiaodou())
             .map(|a| AccountKey {
               provider_id: a.provider_id.clone(),
@@ -7629,13 +7739,15 @@ impl SessionManager {
         }
       }
 
-      if force || !isolate_same_proxy {
+      // 按平台刷新不顺带预热其他账号，避免额外加载触发风控。
+      if scope.is_none() && (force || !isolate_same_proxy) {
         let mgr_prewarm = Arc::clone(self);
         let app_prewarm = app.clone();
         tauri::async_runtime::spawn(async move {
           mgr_prewarm.prewarm_next_cold_account(&app_prewarm).await;
         });
       }
+      self.sync_in_flight.store(false, Ordering::SeqCst);
     }
   }
 

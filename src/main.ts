@@ -2616,6 +2616,7 @@ function renderMiddleContent(state: ManagerSnapshot, provider: ProviderInfo): st
 
   const headerBtnHtml = provider.enabled
     ? `
+      ${isMobile ? `<button id="refresh-provider-btn" class="ghost-icon-btn" type="button" title="刷新当前平台账号状态与额度（防风控节流）" aria-label="刷新当前平台账号状态与额度">${ICON_REFRESH}</button>` : ""}
       ${mobileSyncBtn}
       ${mobileThemeBtn}
       ${mobileUpdateBtn}
@@ -5426,6 +5427,23 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       await callCommand("trigger_quota_sync");
     } finally {
       setTimeout(() => btn?.classList.remove("spinning"), 650);
+    }
+  });
+
+  // 标题行刷新按钮：只刷新当前平台账号的状态与额度，后端按防风控节流错峰逐个探测
+  // （Muse 冷却 5 分钟、其他平台 3 分钟），连点不会连打。
+  document.querySelector("#refresh-provider-btn")?.addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget as HTMLButtonElement;
+    if (btn.disabled) return;
+    btn.disabled = true;
+    btn.classList.add("spinning");
+    try {
+      await callCommand("trigger_provider_quota_sync", { providerId: provider.id });
+    } finally {
+      setTimeout(() => {
+        btn.classList.remove("spinning");
+        btn.disabled = false;
+      }, 650);
     }
   });
 
