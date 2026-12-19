@@ -125,6 +125,8 @@ function renderRegionFilter(): string {
 // 其余平台识别不了额度，卡片显示“额度未识别”，不能一直转圈，也不能写成无额度。
 const QUOTA_PROVIDER_IDS = new Set(["muse", "hark", "xiaodou", "chatgpt", "claude", "workbuddy", "xingchen", "todayai", "doubao", "grok"]);
 const quotaSyncSince = new Map<string, number>();
+const quotaSyncedAt = new Map<string, number>();
+const quotaSeenText = new Map<string, string>();
 const QUOTA_SYNC_TIMEOUT_MS = 30000;
 
 // —— 状态三档 + 探测分级（2026-12-19）——
@@ -132,9 +134,9 @@ const QUOTA_SYNC_TIMEOUT_MS = 30000;
 // 连不上（已确认未登录或页面异常）。探测分级：当前打开平台每 30 秒检查
 // 一次、需要确认时优先请求探测；后台全账号保持 3 分钟节流防风控。
 // Muse 账号安全不放宽：前端请求间隔也不低于后端 5 分钟冷却；其他平台
-// 前端 30 秒请求、后端 3 分钟冷却仍是硬闸，拒绝时不打平台、不刷提示条。
+// 前端与后端当前平台冷却同为60秒，拒绝时不打平台、不刷提示条。
 type AccountConnState = "online" | "checking" | "unreachable";
-const PROBE_FAST_CHECK_MS = 30_000;
+const PROBE_FAST_CHECK_MS = 60_000; // 与后端当前平台60秒冷却对齐，Muse仍300秒
 const PROBE_ALL_MIN_INTERVAL_MS = 180_000;
 const probeRequestMinIntervalMs = (providerId: string) =>
   canonicalProviderId(providerId) === "muse" ? 300_000 : PROBE_FAST_CHECK_MS;
@@ -838,7 +840,7 @@ function renderMemberAvatarNode(
     return `<div class="avatar ${extCls} ${escapeHtml(extraClass)}">${badge}</div>`;
   }
   if (acc?.avatarUrl) {
-    return `<div class="avatar has-photo ${escapeHtml(extraClass)}"><img src="${escapeHtml(acc.avatarUrl)}" class="avatar-photo" alt="" draggable="false" /></div>`;
+    return `<div class="avatar has-photo ${escapeHtml(extraClass)}"><img loading="lazy" decoding="async" src="${escapeHtml(acc.avatarUrl)}" class="avatar-photo" alt="" draggable="false" /></div>`;
   }
   const logoCfg = PROVIDER_LOGOS[canonicalProviderId(acc?.providerId || fallbackProviderId || "")];
   if (logoCfg) {
@@ -1572,16 +1574,33 @@ function groupMessages(groupId: string): GroupChatMessage[] {
   return snapshot?.groupChats.find((g) => g.id === groupId)?.messages ?? [];
 }
 
+// 抓正文兜底：状态行冒充正文（星辰/WorkBuddy/豆包/小豆常见）判漏抓，限次重试。
+const STATUS_ONLY_REPLY_RE = /^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?|.*已处理\s*\d+\s*s|共消耗.*积分.*|思考中|正在思考|生成中|正在生成|处理中|执行中|Working|Thinking|已连接|已阅读)[。.!！\s]*$/i;
+function isStatusOnlyReply(msg: GroupChatMessage): boolean {
+  const t = msg.content.trim();
+  return msg.status === "done" && (!t || (t.length <= 80 && STATUS_ONLY_REPLY_RE.test(t)));
+}
+let sequentialSkipRequested = false;
 async function waitForReplyMsg(
   groupId: string,
   pick: (msgs: GroupChatMessage[]) => GroupChatMessage | undefined,
-  timeoutMs: number
+  timeoutMs: number,
+  waitLabel?: string
 ): Promise<GroupChatMessage | null> {
-  const deadline = Date.now() + timeoutMs;
+  const startedAt = Date.now();
+  const deadline = startedAt + timeoutMs;
+  let lastTick = 0;
   for (;;) {
     const msg = pick(groupMessages(groupId));
     if (msg && coord.isSettledReplyStatus(msg.status)) return msg;
+    if (sequentialSkipRequested) return null; // 爹爹手动跳过才跳，不自动抢答
     if (Date.now() >= deadline) return null;
+    if (waitLabel && Date.now() - lastTick >= 5_000) {
+      lastTick = Date.now();
+      const waited = Math.round((Date.now() - startedAt) / 1000);
+      groupComposerAlert = `顺序锁等待中：${waitLabel}，已等 ${waited} 秒，后面不会抢答；等太久可点「跳过他」手动继续`;
+      render(); restoreScrollPosition();
+    }
     await sleepMs(700);
   }
 }
@@ -1617,9 +1636,11 @@ async function settleReplyWithAutoRetry(
   msg: GroupChatMessage,
   name: string
 ): Promise<GroupChatMessage> {
-  if (!coord.shouldAutoRetryReply(msg.status, autoRetriedMsgIds.has(msg.id))) return msg;
+  const statusOnly = isStatusOnlyReply(msg);
+  if (!statusOnly && !coord.shouldAutoRetryReply(msg.status, autoRetriedMsgIds.has(msg.id))) return msg;
+  if (statusOnly && autoRetriedMsgIds.has(msg.id)) return msg;
   autoRetriedMsgIds.add(msg.id);
-  groupComposerAlert = `@${name} 回复失败，正在自动重试 1 次…`;
+  groupComposerAlert = statusOnly ? `@${name} 只抓到状态行没抓到正文，正在自动重试 1 次…` : `@${name} 回复失败，正在自动重试 1 次…`;
   render(); restoreScrollPosition();
   const ok = await callCommand("retry_group_message", { groupId, msgId: msg.id });
   if (!ok) return msg;
@@ -1635,6 +1656,7 @@ function replyFailureReason(name: string, msg: GroupChatMessage | null, timedOut
   if (timedOut || !msg) return `@${name} 等待回复超时（${Math.round(GROUP_REPLY_WAIT_TIMEOUT_MS / 60_000)} 分钟未落定）`;
   if (msg.status === "needs_auth") return `@${name} 待授权确认：${msg.error || "请切到该账号确认授权后重新 @"}`;
   if (msg.status === "error") return `@${name} 回复失败（已自动重试 1 次仍未完成）：${msg.error || "平台没有返回正文"}`;
+  if (isStatusOnlyReply(msg)) return `@${name} 只抓到状态行、没抓到正文（已自动重试 1 次），请切到该账号看页面是否加载完再重新 @`;
   return `@${name} 回复为空，没有正文`;
 }
 
@@ -1700,7 +1722,7 @@ async function dispatchGroupSequentialInner(opts: {
     for (const m of fresh) {
       if (m.sender) replies.push({ key: m.sender, name: resolveGroupMessageSenderName(snapshot!, m), content: m.content, msgId: m.id });
     }
-    const bad = fresh.find((m) => m.status !== "done" || !m.content.trim());
+    const bad = fresh.find((m) => m.status !== "done" || !m.content.trim() || isStatusOnlyReply(m));
     if (bad) {
       const name = resolveGroupMessageSenderName(snapshot!, bad);
       return fail(name, replyFailureReason(name, bad, false), []);
@@ -1768,11 +1790,19 @@ async function dispatchGroupSequentialInner(opts: {
       .filter((m) => m.role === "assistant" && !baseline.has(m.id) && !usedMsgIds.has(m.id)
         && (!step.key || (m.sender && sameAccountKey(m.sender, step.key))))
       .sort((a, b) => a.createdAtMs - b.createdAtMs)[0];
-    let msg = await waitForReplyMsg(opts.groupId, pick, GROUP_REPLY_WAIT_TIMEOUT_MS);
+    sequentialSkipRequested = false;
+    let msg = await waitForReplyMsg(opts.groupId, pick, GROUP_REPLY_WAIT_TIMEOUT_MS,
+      `在等 @${step.label} 回复（第 ${i + 1}/${steps.length} 位，后面还有 ${steps.length - i - 1} 位）`);
+    if (!msg && sequentialSkipRequested) {
+      sequentialSkipRequested = false;
+      groupComposerAlert = `已手动跳过 @${step.label}，继续下一位（他迟到的回复会留在群里）`;
+      render(); restoreScrollPosition();
+      continue;
+    }
     if (!msg) return fail(step.label, replyFailureReason(step.label, null, true), remaining);
     msg = await settleReplyWithAutoRetry(opts.groupId, msg, step.label);
     usedMsgIds.add(msg.id);
-    if (msg.status !== "done" || !msg.content.trim()) {
+    if (msg.status !== "done" || !msg.content.trim() || isStatusOnlyReply(msg)) {
       return fail(step.label, replyFailureReason(step.label, msg, false), remaining);
     }
     prev = { key: msg.sender ?? step.key ?? { providerId: "", uuid: "" }, name: step.label, content: msg.content, msgId: msg.id };
@@ -2959,12 +2989,12 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
     const fieldsHtml =
       eModal.formKind === "openai_api"
         ? `
-          <input id="ext-agent-url-input" class="modal-input" maxlength="260" placeholder="Base URL（例如 https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1）" value="${escapeHtml(eModal.baseUrlDraft)}" ${saving ? "disabled" : ""} />
-          <input id="ext-agent-key-input" class="modal-input" maxlength="512" type="password" placeholder="API Key（本机 Ollama 可留空）" value="${escapeHtml(eModal.apiKeyDraft)}" ${saving ? "disabled" : ""} />
+          <input id="ext-agent-url-input" class="modal-input" maxlength="260" placeholder="接口地址（例如 https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1）" value="${escapeHtml(eModal.baseUrlDraft)}" ${saving ? "disabled" : ""} />
+          <input id="ext-agent-key-input" class="modal-input" maxlength="512" type="password" placeholder="接口密钥（本机 Ollama 可留空）" value="${escapeHtml(eModal.apiKeyDraft)}" ${saving ? "disabled" : ""} />
           <input id="ext-agent-model-input" class="modal-input" maxlength="120" placeholder="模型名称（例如 gpt-4o / deepseek-chat / qwen2.5:14b）" value="${escapeHtml(eModal.modelDraft)}" ${saving ? "disabled" : ""} />
         `
         : `
-          <input id="ext-agent-cmd-input" class="modal-input" maxlength="260" placeholder="CLI 命令（例如 claude / codex / gemini）" value="${escapeHtml(eModal.commandDraft)}" ${saving ? "disabled" : ""} />
+          <input id="ext-agent-cmd-input" class="modal-input" maxlength="260" placeholder="命令行（例如 claude / codex / gemini）" value="${escapeHtml(eModal.commandDraft)}" ${saving ? "disabled" : ""} />
           <input id="ext-agent-args-input" class="modal-input" maxlength="400" placeholder="命令参数，空格分隔（例如 -p 或 exec {prompt}；无 {prompt} 时走 stdin）" value="${escapeHtml(eModal.argsDraft)}" ${saving ? "disabled" : ""} />
           <input id="ext-agent-workdir-input" class="modal-input" maxlength="260" placeholder="工作目录（选填，例如 /Users/name/project）" value="${escapeHtml(eModal.workdirDraft)}" ${saving ? "disabled" : ""} />
         `;
@@ -3200,7 +3230,9 @@ function renderMiddleContent(state: ManagerSnapshot, provider: ProviderInfo): st
                   : "检测中，正在确认登录状态…";
           } else if (displayQuotaText && !staleSyncText) {
             quotaSyncSince.delete(acc.uuid);
-            quotaLabel = displayQuotaText;
+            if (quotaSeenText.get(acc.uuid) !== displayQuotaText) { quotaSeenText.set(acc.uuid, displayQuotaText); quotaSyncedAt.set(acc.uuid, Date.now()); }
+            const syncedAt = quotaSyncedAt.get(acc.uuid);
+            quotaLabel = syncedAt ? `${displayQuotaText} · 同步 ${new Date(syncedAt).toLocaleTimeString("zh-CN",{hour:"2-digit",minute:"2-digit"})}` : displayQuotaText;
           } else {
             // 有额度接口但迟迟同步不到：30 秒超时兜底，不无限转圈
             const since = quotaSyncSince.get(acc.uuid) ?? Date.now();
@@ -3251,7 +3283,7 @@ function renderMiddleContent(state: ManagerSnapshot, provider: ProviderInfo): st
         ].join(" ");
 
         const avatarNodeHtml = acc.avatarUrl
-          ? `<div class="avatar has-photo"><img src="${escapeHtml(acc.avatarUrl)}" class="avatar-photo" alt="" draggable="false" /></div>`
+          ? `<div class="avatar has-photo"><img loading="lazy" decoding="async" src="${escapeHtml(acc.avatarUrl)}" class="avatar-photo" alt="" draggable="false" /></div>`
           : `<div class="${avatarClass}">${escapeHtml(avatarText)}</div>`;
 
         const showManualAliasHint =
@@ -4286,7 +4318,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
             ${qcF?`<span class="coord-qc">质检流程：${{qc:`@${escapeHtml(qcF.qc)} 质检中`,rework:`@${escapeHtml(qcF.completer)} 整改中（第${qcF.round}轮）`,passed:`已通过，@${escapeHtml(qcF.captain)} 队长汇报`,failed:"整改10轮不通过，已停下"}[qcF.stage]}</span>`:""}${qcHtml}${g?`<span class="coord-goal">项目：${escapeHtml(g.title)} · ${g.done?"已完成 ✅":`阶段${g.current+1}/${g.stages.length} ${escapeHtml(g.stages[g.current]?.title??"")}`}</span>`:""}${goalBtns}
             </div>${led.length?`<div class="coord-ledger">${led.map(e=>`<span>${escapeHtml(e.from)}→${escapeHtml(e.to)} ${{pending:"等待中",done:"已完成",pass:"已静默",failed:"已超时"}[e.status]}</span>`).join("")}</div>`:""}`; })()}
         </div></div>` : ""}
-        ${groupComposerAlert ? `<div class="group-composer-alert" role="alert"><span>${escapeHtml(groupComposerAlert)}</span><button id="group-composer-alert-close" type="button" title="关闭提示" aria-label="关闭提示">✕</button></div>` : ""}
+        ${groupComposerAlert ? `<div class="group-composer-alert" role="alert"><span>${escapeHtml(groupComposerAlert)}</span>${sequentialDispatchActive ? `<button id="group-sequential-skip" type="button" title="手动跳过当前等待的成员">跳过他</button>` : ""}<button id="group-composer-alert-close" type="button" title="关闭提示" aria-label="关闭提示">✕</button></div>` : ""}
         <div id="group-target-hint" class="group-composer-hint">${escapeHtml(targetHint)}</div>
         <div class="group-input-wrap">
           <div id="group-mention-menu" class="group-mention-menu" hidden></div>
@@ -5113,6 +5145,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelector("#coord-qc-rework")?.addEventListener("click",async()=>{ const g=state.groupChats.find((x)=>x.id===state.activeGroupId); if(!g) return; const r=qcReportByGroup[g.id]; if(!r) return; let li=-1; for(let i=g.messages.length-1;i>=0;i--) if(g.messages[i].role==="user"){li=i;break;} const targets=(li>=0&&g.messages[li].targets.length?g.messages[li].targets:g.members); coordPopupOpen=false; await dispatchGroupSequential({groupId:g.id,content:`${targets.map((x)=>`@${resolveMemberMeta(state,x).alias}`).join(" ")} ${coord.qcFixPrompt(r)}`,targets,autoChannels:null,fromName:workflowModeName(state,g.id)}); render(); });
   document.querySelector("#coord-close")?.addEventListener("click",()=>{ coordPopupOpen=false; render(); });
   document.querySelector("#group-composer-alert-close")?.addEventListener("click",()=>{ groupComposerAlert=""; render(); });
+  document.querySelector("#group-sequential-skip")?.addEventListener("click",()=>{ sequentialSkipRequested = true; groupComposerAlert = "正在跳过当前成员，继续下一位…"; render(); });
   document.querySelector("#coord-popup-backdrop")?.addEventListener("click",(e)=>{ if(e.target===e.currentTarget){ coordPopupOpen=false; render(); } });
   document.querySelector("#coord-open")?.addEventListener("click",()=>{ coordPopupOpen=true; render(); });
   const submitGroupMessage = async () => {
@@ -6008,7 +6041,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
 
   // 标题行刷新按钮：只刷新当前平台账号的状态与额度，后端按防风控节流错峰逐个探测
-  // （Muse 冷却 5 分钟、其他平台 3 分钟），连点不会连打。
+  // （Muse 冷却 5 分钟、其他平台 60 秒），连点不会连打。
   document.querySelector("#refresh-provider-btn")?.addEventListener("click", async (ev) => {
     const btn = ev.currentTarget as HTMLButtonElement;
     if (btn.disabled) return;

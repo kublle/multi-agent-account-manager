@@ -64,6 +64,9 @@ const GROUP_QUEUE_ACQUIRE_TIMEOUT_SECS: u64 = 180;
 /// 全账号探测轮次最小间隔。打开在线列表/回前台/手动同步都走同一冷却，
 /// 避免几十个账号短时间内反复加载各平台首页。
 const ACCOUNT_PROBE_MIN_INTERVAL_MS: u64 = 180_000;
+/// 当前打开平台刷新冷却（非 Muse）：与前端快探对齐放宽到 60 秒，
+/// 全账号后台仍 180 秒、Muse 仍 300 秒，账号安全不放宽。
+const PROVIDER_REFRESH_MIN_INTERVAL_MS: u64 = 60_000;
 /// 安卓逐账号探测错峰间隔：同平台账号间隔更长，不同平台也留间隔。
 const ACCOUNT_PROBE_GAP_SAME_PROVIDER_MS: u64 = 8_000;
 const ACCOUNT_PROBE_GAP_OTHER_PROVIDER_MS: u64 = 2_500;
@@ -7363,7 +7366,7 @@ impl SessionManager {
   }
 
   /// 标题行刷新按钮：只刷新当前平台账号的状态与额度。
-  /// 防风控节流：同平台冷却 Muse 5 分钟、其他平台 3 分钟，连点只提示不连打；
+  /// 防风控节流：同平台冷却 Muse 5 分钟、其他平台 60 秒，连点只提示不连打；
   /// 探测仍走逐个错峰路径（Muse 号之间 45 秒、其他同平台 8 秒），不并发打同一平台。
   pub async fn trigger_provider_quota_sync(
     self: &Arc<Self>,
@@ -7375,7 +7378,7 @@ impl SessionManager {
     let cooldown_ms = if provider_id.is_muse() {
       MUSE_PROBE_FORCE_MIN_INTERVAL_MS
     } else {
-      ACCOUNT_PROBE_MIN_INTERVAL_MS
+      PROVIDER_REFRESH_MIN_INTERVAL_MS
     };
     let notice = {
       let mut locked = self.inner.lock().await;
@@ -7414,8 +7417,8 @@ impl SessionManager {
                 .is_some_and(|t| now.saturating_sub(*t) < MUSE_PROBE_FORCE_MIN_INTERVAL_MS)
             });
         if last > 0 && now.saturating_sub(last) < cooldown_ms {
-          let remain_mins = (cooldown_ms - now.saturating_sub(last)).div_ceil(60_000);
-          format!("防风控节流：当前平台刚刷新过，约 {remain_mins} 分钟后再刷新")
+          let remain_secs = (cooldown_ms - now.saturating_sub(last)).div_ceil(1_000);
+          format!("防风控节流：当前平台刚刷新过，约 {remain_secs} 秒后再刷新")
         } else if muse_all_throttled {
           "防风控节流：Muse 账号刚探测过，约 5 分钟后再刷新".to_string()
         } else {
@@ -12147,6 +12150,11 @@ impl SessionManager {
       };
 
       self.emit_snapshot(app, &snap);
+      // 预热接线：派发同时预热后面成员后台页（跳过第一位防抢发送页，上限2个防内存）。
+      self.spawn_android_group_prewarm(
+        app,
+        dispatch_jobs.iter().skip(1).map(|(_, k, _, _, _)| k.clone()).collect(),
+      );
 
       match workflow_mode {
         GroupWorkflowMode::Captain if dispatch_jobs.len() >= 2 => {
