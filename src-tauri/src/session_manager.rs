@@ -12038,6 +12038,7 @@ impl SessionManager {
     content: String,
     target_members: Option<Vec<AccountKey>>,
     auto_channels: Option<Vec<String>>,
+    image_data_url: Option<String>,
   ) -> Result<ManagerSnapshot, String> {
     {
       let trimmed = content.trim().to_string();
@@ -12047,6 +12048,13 @@ impl SessionManager {
       if trimmed.chars().count() > 4000 {
         return Err("单条群聊消息不能超过 4000 字".to_string());
       }
+      let image_data_url = image_data_url.filter(|u| {
+        u.len() <= 600_000
+          && (u.starts_with("data:image/jpeg;base64,")
+            || u.starts_with("data:image/png;base64,")
+            || u.starts_with("data:image/webp;base64,")
+            || u.starts_with("data:image/gif;base64,"))
+      });
 
       let (snap, user_msg_id, workflow_mode, dispatch_jobs) = {
         let mut locked = self.inner.lock().await;
@@ -12096,6 +12104,7 @@ impl SessionManager {
           stage_label: None,
           hop_depth: 0,
           auto_routed_channel: None,
+          image_data_url: image_data_url.clone(),
         });
 
         let total_targets = target_accounts.len();
@@ -12126,6 +12135,7 @@ impl SessionManager {
             stage_label: stage_label.clone(),
             hop_depth: 0,
             auto_routed_channel: auto_ch.as_ref().map(|p| p.as_str().to_string()),
+          image_data_url: None,
           });
           jobs.push((offset, member_key, reply_msg_id, stage_label, auto_ch));
         }
@@ -12517,6 +12527,7 @@ impl SessionManager {
           stage_label: Some("队长汇总".to_string()),
           hop_depth: 0,
           auto_routed_channel: None,
+          image_data_url: None,
         });
         let _ = save_store_atomic(&locked.store_path, &locked.store);
         let snap = Self::snapshot_from_locked(&locked);
@@ -16651,6 +16662,7 @@ impl SessionManager {
           stage_label: Some(stage_label.clone()),
           hop_depth: next_hop,
           auto_routed_channel: None,
+          image_data_url: None,
         });
         spawned.push((target_key, reply_msg_id, relay_prompt.clone(), next_visited.clone()));
       }
@@ -16998,6 +17010,7 @@ mod tests {
           stage_label: None,
           hop_depth: 0,
           auto_routed_channel: None,
+          image_data_url: None,
         },
         GroupChatMessage {
           id: "msg-u-1".to_string(),
@@ -17012,6 +17025,7 @@ mod tests {
           stage_label: None,
           hop_depth: 0,
           auto_routed_channel: None,
+          image_data_url: None,
         },
         GroupChatMessage {
           id: "msg-a-1".to_string(),
@@ -17026,6 +17040,7 @@ mod tests {
           stage_label: None,
           hop_depth: 0,
           auto_routed_channel: None,
+          image_data_url: None,
         },
         GroupChatMessage {
           id: "msg-a-2".to_string(),
@@ -17040,6 +17055,7 @@ mod tests {
           stage_label: None,
           hop_depth: 0,
           auto_routed_channel: None,
+          image_data_url: None,
         },
       ],
     };

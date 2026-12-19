@@ -273,6 +273,8 @@ pub struct GroupChatMessage {
   pub hop_depth: u8,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub auto_routed_channel: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub image_data_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -948,6 +950,12 @@ fn migrate_from_value(root: Value) -> Result<(AccountsStoreFile, bool), String> 
             .and_then(|v| v.as_str())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+          let image_data_url = msg_obj
+            .get("imageDataUrl")
+            .or_else(|| msg_obj.get("image_data_url"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .filter(|s| s.starts_with("data:image/") && s.len() <= 600_000);
           messages.push(GroupChatMessage {
             id: msg_id,
             role,
@@ -961,6 +969,7 @@ fn migrate_from_value(root: Value) -> Result<(AccountsStoreFile, bool), String> 
             stage_label,
             hop_depth,
             auto_routed_channel,
+            image_data_url,
           });
         }
       }

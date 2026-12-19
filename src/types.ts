@@ -151,6 +151,7 @@ export interface GroupChatMessage {
   stageLabel?: string | null;
   hopDepth?: number;
   autoRoutedChannel?: string | null;
+  imageDataUrl?: string | null;
 }
 
 export interface GroupChatRecord {

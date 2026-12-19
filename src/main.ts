@@ -593,6 +593,7 @@ const groupScrollOffsets: Record<string, number> = {};
 let groupScrolledToBottom = true;
 let forceGroupScrollBottom = false;
 let groupSending = false;
+let pendingGroupImageDataUrl: string | null = null; // 上传图片随下一条发送跟随消息输出
 let groupComposerAlert = "";
 let paletteOpen = false;
 let paletteQuery = "";
@@ -1644,11 +1645,14 @@ async function sendGroupOnceWithRetry(
   autoChannels: string[] | null,
   baselineIds: Set<string>
 ): Promise<boolean> {
+  const imageDataUrl = pendingGroupImageDataUrl;
+  pendingGroupImageDataUrl = null;
   const args = {
     groupId,
     content,
     targetMembers: targetMembers?.map((t) => ({ providerId: t.providerId, uuid: t.uuid })) ?? null,
     autoChannels,
+    imageDataUrl,
   };
   if (await callCommand("send_group_message", args)) return true;
   const alreadyQueued = groupMessages(groupId).some(
@@ -4110,6 +4114,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
                 <div class="group-msg user">
                   <div class="group-bubble user">
                     ${targetSummary}
+                    ${msg.imageDataUrl && /^data:image\/(jpeg|png|webp|gif);base64,/.test(msg.imageDataUrl) ? `<img class="group-msg-image" src="${msg.imageDataUrl}" alt="上传的图片" loading="lazy" />` : ""}
                     <div class="group-msg-text">${renderMessageTextWithMentions(msg.content, memberAliases)}</div>
                     <div class="group-msg-foot">${formatShortTime(msg.createdAtMs)} · 已转发</div>
                     <div class="group-save-ctx-wrap">
@@ -4349,8 +4354,8 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
             </div>
           ` : ""}
           <div id="group-target-hint" class="group-composer-hint">${escapeHtml(targetHint)}</div>
-          <button id="group-doc-btn" class="btn group-doc-btn" type="button" title="提取文档进群聊上下文（txt/md/csv/json/html）">文档</button>
-          <input id="group-doc-file" type="file" accept=".txt,.md,.markdown,.csv,.json,.log,.html,.htm,.xml" hidden />
+          <button id="group-doc-btn" class="btn group-doc-btn" type="button" title="上传文档或图片，选好直接发进对话并跟随消息输出给成员">上传</button>
+          <input id="group-doc-file" type="file" accept=".txt,.md,.markdown,.csv,.json,.log,.html,.htm,.xml,image/jpeg,image/png,image/webp,image/gif" hidden />
         </div>
         ${coordPopupOpen ? `<div class="coord-popup-backdrop" id="coord-popup-backdrop"><div class="coord-popup" role="dialog" aria-label="协调">
           <div class="coord-popup-head"><span class="coord-title">协调</span><button id="coord-close" type="button" title="关闭" aria-label="关闭">✕</button></div>
@@ -7708,17 +7713,64 @@ document.addEventListener("change", async (ev) => {
   const t = ev.target as HTMLInputElement;
   if (t.id !== "group-doc-file" || !t.files?.length) return;
   const file = t.files[0];
-  const gid = snapshot?.activeGroupId;
-  if (!borrow.isSupportedDoc(file.name)) { groupComposerAlert = "只支持 txt/md/csv/json/html 文档提取"; render(); return; }
-  if (file.size > 2 * 1024 * 1024) { groupComposerAlert = "文档太大（超过2MB），换小一点的"; render(); return; }
-  const text = borrow.extractDocText(file.name, await file.text());
-  if (!text) { groupComposerAlert = "文档里没提取到文字"; render(); return; }
-  if (gid) {
-    const cur = document.querySelector<HTMLTextAreaElement>("#group-chat-input")?.value ?? groupDrafts[gid] ?? "";
-    groupDrafts[gid] = (cur ? cur + "\n" : "") + borrow.docContextBlock(file.name, text);
-    groupComposerAlert = `已提取文档「${file.name}」${text.length} 字进输入框，@成员发送即可带上下文`;
+  t.value = ""; // 同一个文件下次还能再选
+  const state = snapshot;
+  const gid = state?.activeGroupId;
+  if (!gid || !state) { groupComposerAlert = "还没选中群聊，先选一个群再上传"; render(); return; }
+  if (groupSending || sequentialDispatchActive) { groupComposerAlert = "顺序锁进行中，还没发；等被 @ 的成员回复完再点上传"; render(); return; }
+  const isImage = /^image\/(jpeg|png|webp|gif)$/.test(file.type) || /\.(jpe?g|png|webp|gif)$/i.test(file.name);
+  if (!isImage && !borrow.isSupportedDoc(file.name)) { groupComposerAlert = "只支持文档（txt/md/csv/json/html）和图片（jpg/png/webp/gif）"; render(); return; }
+  if (file.size > (isImage ? 10 : 2) * 1024 * 1024) { groupComposerAlert = isImage ? "图片太大（超过10MB），换小一点的" : "文档太大（超过2MB），换小一点的"; render(); return; }
+  // 上传完成直接发进对话并显示，发送时跟随消息一起输出给成员：
+  // 沿用当前点名对象走正常发送派发（顺序锁/@谁谁回不变），
+  // 输入框里已打的指令会跟上传内容一起发，不进输入框堆文字。
+  const group = state.groupChats.find((g) => g.id === gid);
+  const cur = (document.querySelector<HTMLTextAreaElement>("#group-chat-input")?.value ?? groupDrafts[gid] ?? "").trim();
+  const inline = extractComposerAtMentions(cur, (group?.members ?? []).map((m) => ({
+    key: m,
+    alias: resolveMemberMeta(state, m).alias,
+  })));
+  const hasRecipient = inline.hasMention
+    || (groupTargets[gid] ?? []).some((x) => group?.members.some((m) => sameAccountKey(m, x)))
+    || Boolean(groupAllSelected[gid])
+    || (groupAutoChannels[gid] ?? []).length > 0;
+  if (!hasRecipient) {
+    groupComposerAlert = "还没发：先 @点名要回复的成员，再点上传，选好就直接发进对话";
+    render(); restoreScrollPosition();
+    return;
   }
-  render();
+  if (isImage) {
+    // 压缩到最长边1024的JPEG再存进消息，防原图撑爆存储/同步
+    const dataUrl = await new Promise<string | null>((resolve) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        const scale = Math.min(1, 1024 / Math.max(img.naturalWidth, img.naturalHeight));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+        const ctx = canvas.getContext("2d");
+        if (!ctx) { resolve(null); return; }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL("image/jpeg", 0.8));
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); resolve(null); };
+      img.src = url;
+    });
+    if (!dataUrl || dataUrl.length > 600_000) { groupComposerAlert = "图片处理失败或压缩后仍太大，换一张小一点的"; render(); return; }
+    pendingGroupImageDataUrl = dataUrl;
+    groupDrafts[gid] = (cur ? cur + "\n" : "") + `【图片：${file.name}】请结合上面图片回复`;
+    groupComposerAlert = `图片「${file.name}」已直接发进对话，跟随消息输出给成员`;
+  } else {
+    const text = borrow.extractDocText(file.name, await file.text());
+    if (!text) { groupComposerAlert = "文档里没提取到文字"; render(); return; }
+    groupDrafts[gid] = (cur ? cur + "\n" : "") + borrow.docContextBlock(file.name, text);
+    groupComposerAlert = `文档「${file.name}」${text.length} 字已直接发进对话`;
+  }
+  forceGroupScrollBottom = true;
+  render(); restoreScrollPosition();
+  document.querySelector<HTMLButtonElement>("#group-send-btn")?.click();
 });
 
 // 点空白自动收回：点在弹窗/下拉内部或其入口按钮上不收，点外面全收。
