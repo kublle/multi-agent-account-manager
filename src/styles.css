@@ -4529,7 +4529,9 @@ body,
 .mobile-shell .group-chat-input{border-radius:14px}
 .mobile-shell .group-send-btn{border-radius:12px}
 
-.group-composer-alert{background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;border-radius:10px;padding:7px 10px;font-size:12px;line-height:1.4}
+.group-composer-alert{display:flex;align-items:flex-start;gap:8px;background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;border-radius:10px;padding:7px 10px;font-size:12px;line-height:1.4}
+.group-composer-alert span{flex:1;min-width:0}
+#group-composer-alert-close{flex:none;border:0;background:transparent;color:#b91c1c;font-size:14px;line-height:1;padding:2px 4px;cursor:pointer}
 .mobile-shell .group-send-btn{min-height:44px;min-width:64px;position:relative;z-index:5;touch-action:manipulation}
 
 .mobile-provider-picker{position:relative}

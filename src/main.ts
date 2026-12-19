@@ -4286,7 +4286,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
             ${qcF?`<span class="coord-qc">质检流程：${{qc:`@${escapeHtml(qcF.qc)} 质检中`,rework:`@${escapeHtml(qcF.completer)} 整改中（第${qcF.round}轮）`,passed:`已通过，@${escapeHtml(qcF.captain)} 队长汇报`,failed:"整改10轮不通过，已停下"}[qcF.stage]}</span>`:""}${qcHtml}${g?`<span class="coord-goal">项目：${escapeHtml(g.title)} · ${g.done?"已完成 ✅":`阶段${g.current+1}/${g.stages.length} ${escapeHtml(g.stages[g.current]?.title??"")}`}</span>`:""}${goalBtns}
             </div>${led.length?`<div class="coord-ledger">${led.map(e=>`<span>${escapeHtml(e.from)}→${escapeHtml(e.to)} ${{pending:"等待中",done:"已完成",pass:"已静默",failed:"已超时"}[e.status]}</span>`).join("")}</div>`:""}`; })()}
         </div></div>` : ""}
-        ${groupComposerAlert ? `<div class="group-composer-alert" role="alert">${escapeHtml(groupComposerAlert)}</div>` : ""}
+        ${groupComposerAlert ? `<div class="group-composer-alert" role="alert"><span>${escapeHtml(groupComposerAlert)}</span><button id="group-composer-alert-close" type="button" title="关闭提示" aria-label="关闭提示">✕</button></div>` : ""}
         <div id="group-target-hint" class="group-composer-hint">${escapeHtml(targetHint)}</div>
         <div class="group-input-wrap">
           <div id="group-mention-menu" class="group-mention-menu" hidden></div>
@@ -5112,6 +5112,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelector("#coord-qc")?.addEventListener("click",()=>{ const g=state.groupChats.find((x)=>x.id===state.activeGroupId); if(!g) return; let li=-1; for(let i=g.messages.length-1;i>=0;i--) if(g.messages[i].role==="user"){li=i;break;} const round=g.messages.slice(li+1).filter((m)=>m.role==="assistant"); qcReportByGroup[g.id]=coord.qcRound(round.map((m)=>({sender:resolveGroupMessageSenderName(state,m),content:m.content,status:m.status}))); render(); });
   document.querySelector("#coord-qc-rework")?.addEventListener("click",async()=>{ const g=state.groupChats.find((x)=>x.id===state.activeGroupId); if(!g) return; const r=qcReportByGroup[g.id]; if(!r) return; let li=-1; for(let i=g.messages.length-1;i>=0;i--) if(g.messages[i].role==="user"){li=i;break;} const targets=(li>=0&&g.messages[li].targets.length?g.messages[li].targets:g.members); coordPopupOpen=false; await dispatchGroupSequential({groupId:g.id,content:`${targets.map((x)=>`@${resolveMemberMeta(state,x).alias}`).join(" ")} ${coord.qcFixPrompt(r)}`,targets,autoChannels:null,fromName:workflowModeName(state,g.id)}); render(); });
   document.querySelector("#coord-close")?.addEventListener("click",()=>{ coordPopupOpen=false; render(); });
+  document.querySelector("#group-composer-alert-close")?.addEventListener("click",()=>{ groupComposerAlert=""; render(); });
   document.querySelector("#coord-popup-backdrop")?.addEventListener("click",(e)=>{ if(e.target===e.currentTarget){ coordPopupOpen=false; render(); } });
   document.querySelector("#coord-open")?.addEventListener("click",()=>{ coordPopupOpen=true; render(); });
   const submitGroupMessage = async () => {
