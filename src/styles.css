@@ -4830,3 +4830,12 @@ body,
 .group-chat-input,.mobile-shell .group-chat-input{min-height:44px;max-height:160px;height:44px;padding:11px 68px 11px 78px;border-radius:22px;font-size:14px;line-height:1.45}
 .group-input-row .group-target-wrap{left:8px;bottom:9px}
 .group-send-btn,.mobile-shell .group-send-btn{right:8px;bottom:9px}
+
+/* 2026-12-19 滑动/输入性能：离屏气泡跳过渲染、去毛玻璃、惯性滚动 */
+.group-messages{overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;scroll-behavior:auto;will-change:scroll-position;contain:layout style}
+.group-msg{content-visibility:auto;contain-intrinsic-size:auto 72px}
+.group-bubble{box-shadow:none}
+.group-load-earlier{align-self:center;margin:4px auto 10px}
+:root[data-theme="dark"] .group-chat-input{backdrop-filter:none;background:#151c2d}
+:root[data-theme="dark"] .group-chat-header{backdrop-filter:none}
+.group-chat-input{transition:none}

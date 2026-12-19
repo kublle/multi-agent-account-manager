@@ -18,11 +18,11 @@ export function wouldCycle(ledger: LedgerEntry[], from: string, to: string): boo
     for (const e of edges) if (e.from === cur) stack.push(e.to); }
   return false;
 }
-export function recordCalls(groupId: string, from: string, tos: string[], text: string): { ok: string[]; rejected: string[] } {
+export function recordCalls(groupId: string, from: string, tos: string[], text: string, at = Date.now()): { ok: string[]; rejected: string[] } {
   const s = load(); const ok: string[] = []; const rejected: string[] = [];
   for (const to of tos) {
     if (wouldCycle(s.ledger, from, to)) { rejected.push(to); continue; }
-    s.ledger.push({ id: `${Date.now()}-${Math.random().toString(36).slice(2,7)}`, groupId, from, to, kind: "call", status: "pending", text: text.slice(0,120), at: Date.now() });
+    s.ledger.push({ id: `${Date.now()}-${Math.random().toString(36).slice(2,7)}`, groupId, from, to, kind: "call", status: "pending", text: text.slice(0,120), at });
     ok.push(to);
   }
   save(s); return { ok, rejected };
@@ -72,7 +72,7 @@ export function memoryCounts(groupId: string) {
   return { member: m.filter(x=>x.layer==="member").length, group: m.filter(x=>x.layer==="group"&&x.owner===groupId).length, team: m.filter(x=>x.layer==="team").length };
 }
 // —— 补充：看门狗/预算/未读/验证沉淀 ——
-export function watchdog(groupId: string, timeoutMs = 180000) {
+export function watchdog(groupId: string, timeoutMs = 360000) {
   const s = load(); const now = Date.now(); let n = 0;
   for (const e of s.ledger) if (e.groupId===groupId && e.status==="pending" && now-e.at>timeoutMs) { e.status="failed"; n++; }
   if (n) save(s); return n;
@@ -146,3 +146,27 @@ export function parseQcVerdict(text: string): "pass"|"fail"|null {
 const qcFlowKey = (g:string)=>`zhiqun_qc_flow_${g}`;
 export function getQcFlow(groupId:string): QcFlow|null { try{return JSON.parse(localStorage.getItem(qcFlowKey(groupId))||"null");}catch{return null;} }
 export function setQcFlow(groupId:string, f:QcFlow|null){ try{ f?localStorage.setItem(qcFlowKey(groupId),JSON.stringify(f)):localStorage.removeItem(qcFlowKey(groupId)); }catch{} }
+
+// —— 顺序锁（2026-12-19 爹爹新规矩）：讨论项目时 @ 的那一位必须先回复，
+// 下面才能获取他的内容继续；另一个没回复不许抢答。派发层按 @ 顺序逐个
+// 派发并等待回复落定，前一位失败/超时就停下报错，不跳过、不抢答。 ——
+/** 回复是否已落定（不再排队/投递/生成中）。 */
+export function isSettledReplyStatus(status: string): boolean {
+  return status === "done" || status === "error" || status === "needs_auth";
+}
+/** 按 @ 出现顺序去重，顺序即派发顺序，不重排。 */
+export function planSequentialTargets<T extends { providerId: string; uuid: string }>(targets: T[]): T[] {
+  const seen = new Set<string>(); const out: T[] = [];
+  for (const t of targets) { const k = `${t.providerId}:${t.uuid}`; if (!seen.has(k)) { seen.add(k); out.push(t); } }
+  return out;
+}
+/** 失败自动重试只给真正的回复失败（error）一次；待授权需人工处理，不自动重试撞授权弹窗。 */
+export function shouldAutoRetryReply(status: string, alreadyRetried: boolean): boolean {
+  return status === "error" && !alreadyRetried;
+}
+/** 顺序锁停下时把该成员的等待台账标失败，协调面板显示已超时而不是永远等待中。 */
+export function failPendingCalls(groupId: string, toName: string) {
+  const s = load(); let changed = false;
+  for (const e of s.ledger) if (e.groupId === groupId && e.to === toName && e.status === "pending") { e.status = "failed"; changed = true; }
+  if (changed) save(s);
+}

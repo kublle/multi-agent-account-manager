@@ -13,7 +13,6 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -28,8 +27,8 @@ import java.util.concurrent.TimeUnit
  * 后台 WebView 池：群聊里网页 Agent 账号成员自动发/收消息用。
  * 每个账号一个隐藏 WebView（MULTI_PROFILE 隔离登录态），挂在当前 Activity
  * decorView 的透明容器里（真实屏幕尺寸，够 SPA 渲染输入框），避免 JS
- * 定时器被节流。页面落定后才 onPause（加载中绝不暂停，否则导航会停在
- * about:blank），空闲 3 分钟销毁（期间复用免冷加载）。
+ * 定时器被节流。落定后不 onPause（暂停与导航竞态会停在 about:blank），
+ * 空闲 5 分钟销毁（期间复用免冷加载，保活见 IDLE_TIMEOUT_MS 注释）。
  */
 /** 全屏透明容器：触摸必须穿透，否则后台页盖住主界面、点击全被吃掉，像卡死。 */
 private class TouchThroughLayout(context: android.content.Context) : FrameLayout(context) {
@@ -40,16 +39,19 @@ private class TouchThroughLayout(context: android.content.Context) : FrameLayout
 
 object GroupWebViewPool : android.content.ComponentCallbacks2 {
     private const val MAX_POOL = 2
-    // 空闲保留 3 分钟（原 30 秒）：追问/队长汇总等间隔常超 30 秒，
-    // 原设定每轮都要冷加载页面，是群聊慢的主因之一。池上限仍 2 页，
-    // 内存吃紧时 onTrimMemory 仍会释放空闲页，登录态落盘逻辑不变。
-    private const val IDLE_TIMEOUT_MS = 180_000L
+    // 保活（稳定性清单第 5 项）：空闲保留 5 分钟（原 3 分钟，再早 30 秒）。
+    // 追问/队长汇总/切回常用账号的间隔常超 3 分钟，原设定每轮冷加载+
+    // 登录校验重走一遍，是延迟/像连不上的主因之一。池上限仍 2 页不放大
+    // （驻留页+后台池+主界面多全屏 WebView 同存是真机卡死主因，见插件层
+    // 群聊前 clearAll），内存吃紧时 onTrimMemory 仍释放空闲 >10 秒的页，
+    // 低内存设备不额外常驻；每账号独立 profile 隔离不变，登录态落盘不变。
+    private const val IDLE_TIMEOUT_MS = 300_000L
     // 后台页尺寸上限（px）：用真实屏幕尺寸。曾用 800x1200dp，换算后远超
     // 屏幕（2200x3300px 级），合成/渲染压力大且页面可能空白。
     private const val BG_MAX_WIDTH_PX = 1080
     private const val BG_MAX_HEIGHT_PX = 1920
 
-    private class Entry(val view: WebView) {
+    private class Entry(val view: WebView, val providerId: String) {
         @Volatile var lastUsedMs: Long = SystemClock.elapsedRealtime()
         @Volatile var pageReady: Boolean = false
         @Volatile var loading: Boolean = false
@@ -125,7 +127,7 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
 
     private val idleHandler = Handler(Looper.getMainLooper())
 
-    /** 空闲 3 分钟销毁后台页（profile 登录态已落盘，重开只是重新加载），防内存常驻。
+    /** 空闲 5 分钟销毁后台页（profile 登录态已落盘，重开只是重新加载），防内存常驻。
      *  单例调度：重复调用先取消旧任务，不堆积多个定时器。 */
     private fun scheduleIdleDestroy(k: String, entry: Entry) {
         entry.idleRunnable?.let { idleHandler.removeCallbacks(it) }
@@ -134,7 +136,7 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                 if (entry.destroyed.get() || entry.pendingRelease) return
                 val idleMs = SystemClock.elapsedRealtime() - entry.lastUsedMs
                 if (entry.busy || idleMs < IDLE_TIMEOUT_MS) {
-                    // 还在忙/刚用过：顺延到真正空闲满 3 分钟再判。
+                    // 还在忙/刚用过：顺延到真正空闲满 5 分钟再判。
                     idleHandler.postDelayed(this, (IDLE_TIMEOUT_MS - idleMs).coerceIn(1_000L, IDLE_TIMEOUT_MS))
                     return
                 }
@@ -186,6 +188,54 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
         }
     }
 
+    // 正在预热的账号 key，防重复预热在 eval 锁上排队堆积。
+    private val prewarming = ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * 预热入口（稳定性清单第 5 项）：提前把常用账号页加载进池，
+     * 之后群聊 eval 直接复用，免冷加载+登录校验重走。
+     * 安全边界：
+     * - 池满（MAX_POOL）且该账号不在池中时直接跳过，不为预热挤掉在用页；
+     * - 鸿蒙兼容模式（共享 Cookie jar）不预热：预热会切保险库，
+     *   可能扰动前台正在用的账号会话，兼容模式只在真发消息时串行切换；
+     * - providerId/uuid/entryUrl 任一为空跳过；同账号重复预热去重；
+     * - 只加载页面不发消息（无操作脚本），登录态仍按 profile 隔离落盘。
+     * 调用方应在打开群聊/选中常用成员时提前调用；当前未接前端调用，
+     * 接线前不产生任何行为变化（未真机验证）。
+     */
+    fun prewarm(
+        activity: Activity,
+        providerId: String,
+        uuid: String,
+        entryUrl: String,
+        allowedHosts: List<String>,
+        autoApprove: Boolean = false,
+    ) {
+        if (providerId.isBlank() || uuid.isBlank() || entryUrl.isBlank()) return
+        if (CompatCookieVault.isCompatMode()) return
+        val k = key(providerId, uuid)
+        val existing = pool[k]
+        if (existing == null && pool.size >= MAX_POOL) return
+        if (existing != null && existing.pageReady && !existing.loading && !existing.busy) {
+            // 已热：只续命空闲计时，不重复加载。
+            existing.lastUsedMs = SystemClock.elapsedRealtime()
+            scheduleIdleDestroy(k, existing)
+            return
+        }
+        if (!prewarming.add(k)) return
+        CrashLog.log("GroupWebViewPool prewarm $k")
+        eval(
+            activity = activity,
+            providerId = providerId,
+            uuid = uuid,
+            entryUrl = entryUrl,
+            allowedHosts = allowedHosts,
+            script = "(function(){return 'warm';})()",
+            timeoutMs = 25_000L,
+            autoApprove = autoApprove,
+        ) { _, _, _ -> prewarming.remove(k) }
+    }
+
     /**
      * 在指定账号的后台 WebView 里执行 script，script 应返回 JSON 字符串。
      * 回调在后台线程触发：(resultJson, currentUrl, error)
@@ -218,7 +268,7 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
             }
             val k = key(providerId, uuid)
             val entry = pool[k] ?: run {
-                val created = createEntry(activity, uuid)
+                val created = createEntry(activity, providerId, uuid)
                 if (created == null) {
                     callback(null, null, "创建后台 WebView 失败，请重试")
                     return@execute
@@ -244,6 +294,12 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                 // 同步恢复+挂载后再导航：异步 post 会与 loadUrl 竞态，
                 // 页面可能在暂停/未挂载状态下开始加载而停在 about:blank。
                 runOnMainSync {
+                    // 保活复用：只 onResume+重挂，不重建不重载（页面/登录态都在）；
+                    // 混合内容按平台重刷，池中旧页也跟上策略（下一次导航起生效）。
+                    runCatching {
+                        entry.view.settings.mixedContentMode =
+                            MixedContentPolicy.modeFor(entry.providerId)
+                    }
                     runCatching { entry.view.onResume() }
                     attach(activity, entry.view)
                 }
@@ -285,7 +341,7 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                 // 但加载中绝不 onPause：暂停会冻住导航，页面停在 about:blank，
                 // 下一轮重试又重新 loadUrl 反复打断，永远找不到输入框。
                 // 不再 onPause 后台页：真机 blank 复现与暂停竞态有关，
-                // 空闲 3 分钟销毁已足够省内存，稳定优先。
+                // 空闲 5 分钟销毁已足够省内存，稳定优先；onPause 不销毁、更不拆页。
                 // poll 不重复 flush（发送轮已 flush，销毁前也会 flush）。
                 if (!script.contains("/*__maamGroupPoll__*/")) {
                     mainHandler.post { flushCookies(entry.view) }
@@ -336,7 +392,7 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createEntry(activity: Activity, uuid: String): Entry? {
+    private fun createEntry(activity: Activity, providerId: String, uuid: String): Entry? {
         // 兼容模式：共享资料后台页照常创建（同平台多账号串号已在管理页明示）。
         val latch = java.util.concurrent.CountDownLatch(1)
         var created: Entry? = null
@@ -371,8 +427,9 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                     allowFileAccess = false
                     allowContentAccess = false
                     mediaPlaybackRequiresUserGesture = false
-                    // 安全加固：禁止 HTTPS 页面加载 HTTP 混合内容（实测风险：个别站点 http 子资源会被拦，需真机回归群聊）
-                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    // 混合内容按平台放宽（见 MixedContentPolicy）：豆包/小豆/星辰/
+                    // WorkBuddy/元宝/天工用兼容模式防白屏，其余/未知平台保持全禁。
+                    mixedContentMode = MixedContentPolicy.modeFor(providerId)
                     // 与前台账号页一致：去掉 wv 标记，避免站点识别为内嵌 WebView 而降级/拦截
                     userAgentString = userAgentString
                         .replace("; wv)", ")")
@@ -463,7 +520,7 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                         return true
                     }
                 }
-                val entry = Entry(wv)
+                val entry = Entry(wv, providerId)
                 entryRef[0] = entry
                 attach(activity, wv)
                 if (cancelled.get()) {

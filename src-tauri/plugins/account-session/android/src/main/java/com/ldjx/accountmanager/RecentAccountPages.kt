@@ -19,8 +19,14 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 
 internal object RecentAccountPages : ComponentCallbacks2 {
+    // 保活（稳定性清单第 5 项）：上限仍 1 页不放大——驻留页+后台池+主界面
+    // 多个全屏 WebView 同存是真机卡死/被杀主因（群聊前插件层还会 clearAll
+    // 腾内存）；只把空闲保留 2 分钟延到 5 分钟，切回常用账号免冷加载+
+    // 登录校验重走。park 时 onPause 不销毁（渲染优先级 WAIVED 让系统
+    // 内存吃紧时先回收它），低内存设备 canRetain 直接不驻留，
+    // onTrimMemory/onLowMemory 立即清掉；profile 隔离核验不变。
     private const val MAX_ACCOUNT_PAGES = 1
-    private const val IDLE_TIMEOUT_MS = 120_000L
+    private const val IDLE_TIMEOUT_MS = 300_000L
     private data class Entry(val view: WebView, val expiresAt: Long)
 
     private val pages = linkedMapOf<Pair<String, String>, Entry>()

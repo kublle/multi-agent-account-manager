@@ -36,7 +36,6 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
@@ -1962,6 +1961,10 @@ class AccountWebActivity : AppCompatActivity() {
             cm.setAcceptCookie(true)
             cm.setAcceptThirdPartyCookies(wv, true)
         }
+        // 混合内容按平台放宽（见 MixedContentPolicy）：每次绑定都重刷，
+        // 驻留页复用（applyInitialSettings=false）也生效；已加载页面里
+        // 被拦的子资源不会追溯补载，下一次导航/刷新起按新策略加载。
+        wv.settings.mixedContentMode = MixedContentPolicy.modeFor(spec.providerId)
         if (applyInitialSettings) {
             wv.settings.apply {
                 javaScriptEnabled = true
@@ -1972,8 +1975,7 @@ class AccountWebActivity : AppCompatActivity() {
                 allowFileAccess = false
                 allowContentAccess = false
                 mediaPlaybackRequiresUserGesture = false
-                // 安全加固：禁止 HTTPS 页面加载 HTTP 混合内容（实测风险：个别站点 http 子资源会被拦，需真机回归各平台登录/群聊）
-                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                // 混合内容已在上方按平台设置（MixedContentPolicy），此处不重复覆盖。
                 val cleanUa = sanitizeAndroidUserAgent(userAgentString)
                 if (cleanUa != userAgentString) {
                     userAgentString = cleanUa
