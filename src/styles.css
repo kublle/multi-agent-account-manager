@@ -4892,3 +4892,19 @@ body,
 .palette-foot button{background:rgba(59,130,246,.16);color:#93c5fd;border:1px solid rgba(96,165,250,.4);border-radius:999px;padding:5px 10px;cursor:pointer}
 .group-doc-btn{flex:0 0 auto}
 :root[data-perf="1"] *{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;animation:none!important;transition:none!important;box-shadow:none!important}
+
+/* 2026-12-19 输入框上方整理：两行对齐、统一间距不占高 */
+.group-composer{display:flex;flex-direction:column;gap:6px;padding:8px 10px calc(8px + env(safe-area-inset-bottom,0px))}
+.group-workflow-bar{display:flex;align-items:center;gap:6px;width:100%;min-height:28px;padding:0;margin:0}
+.workflow-mode-group{display:flex;align-items:center;gap:6px;flex:1 1 auto;min-width:0;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+.workflow-mode-group::-webkit-scrollbar{display:none}
+.workflow-label{flex:0 0 auto;font-size:11px;line-height:28px;color:var(--text-muted,#8b98b8)}
+.workflow-mode-btn,.workflow-hop-btn,.group-doc-btn{box-sizing:border-box;height:28px;min-height:28px;padding:0 10px;border-radius:999px;font-size:11.5px;font-weight:600;line-height:1;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center}
+.workflow-mode-group .coord-entry-btn{margin-left:auto}
+.group-composer-meta{display:flex;align-items:center;gap:6px;width:100%;min-height:28px}
+.group-composer-meta .workflow-hops-group{display:flex;align-items:center;gap:6px;flex:0 0 auto;position:relative}
+.group-composer-meta .captain-menu{position:absolute;left:0;bottom:calc(100% + 6px);z-index:60}
+.group-composer-meta .group-composer-hint{flex:1 1 auto;min-width:0;margin:0;padding:0;font-size:11px;line-height:28px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text-muted,#8b98b8)}
+.group-composer-meta .group-doc-btn{flex:0 0 auto;margin-left:auto}
+.group-input-wrap{margin-top:0}
+.group-input-row{margin-top:0}

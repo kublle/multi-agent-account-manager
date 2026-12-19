@@ -548,8 +548,11 @@ let groupMemberPickerScrollTop = 0;
 let modalCardScrollTop = 0;
 
 (window as unknown as { __maamHandleAndroidBack?: () => boolean }).__maamHandleAndroidBack = () => {
-  if (mobileProviderMenuOpen) {
-    mobileProviderMenuOpen = false;
+  if (
+    groupMembersOpen || groupEditOpen || groupTargetMenuOpen || captainMenuOpen ||
+    mobileProviderMenuOpen || coordPopupOpen || paletteOpen || newTopicConfirmGroupId !== null
+  ) {
+    closeAllDropdowns();
     render();
     return true;
   }
@@ -601,6 +604,31 @@ let coordPopupOpen = false; // 协调弹窗：点入口打开，可关闭
 let qcReportByGroup: Record<string, coord.QcReport> = {}; // 群聊质检结果（按群）
 let captainMenuOpen = false; // 队长选择：自绘弹窗跟随整体深色设计
 let mobileProviderMenuOpen = false;
+// 所有弹窗/下拉框点空白自动收回：统一收口，避免每个弹窗各写一套漏掉。
+// except 指当前正要打开的那一个，打开它时顺手收掉其他下拉，不叠着开。
+function closeAllDropdowns(except?: string, preserveMention = false): boolean {
+  let changed = false;
+  const close = (name: string, isOpen: boolean, set: () => void) => {
+    if (name !== except && isOpen) { set(); changed = true; }
+  };
+  close("members", groupMembersOpen, () => { groupMembersOpen = false; });
+  close("edit", groupEditOpen, () => { groupEditOpen = false; });
+  close("target", groupTargetMenuOpen, () => { groupTargetMenuOpen = false; });
+  close("captain", captainMenuOpen, () => { captainMenuOpen = false; });
+  close("provider", mobileProviderMenuOpen, () => { mobileProviderMenuOpen = false; });
+  close("coord", coordPopupOpen, () => { coordPopupOpen = false; });
+  close("palette", paletteOpen, () => { paletteOpen = false; });
+  if (except !== "edit" && newTopicConfirmGroupId !== null) {
+    newTopicConfirmGroupId = null;
+    changed = true;
+  }
+  const mentionEl = document.querySelector<HTMLElement>("#group-mention-menu");
+  if (!preserveMention && mentionEl && !mentionEl.hidden) {
+    mentionEl.hidden = true;
+    mentionEl.innerHTML = "";
+  }
+  return changed;
+}
 let lastRenderedUpdateStage: string | null = null;
 const copyingCookies = new Set<string>();
 let downloadToast: DownloadNoticeEvent | null = null;
@@ -4294,6 +4322,8 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
             <button class="workflow-mode-btn ${workflowMode === "captain" ? "active" : ""}" data-workflow-mode="captain" type="button">队长分发</button>
             <button id="coord-open" class="workflow-mode-btn coord-entry-btn" type="button" title="协调">协调</button>
           </div>
+        </div>
+        <div class="group-composer-meta">
           ${workflowMode === "a2a_relay" ? `
             <div class="workflow-hops-group">
               <span class="workflow-label">接力上限</span>
@@ -4318,6 +4348,9 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
               </div>` : ""}
             </div>
           ` : ""}
+          <div id="group-target-hint" class="group-composer-hint">${escapeHtml(targetHint)}</div>
+          <button id="group-doc-btn" class="btn group-doc-btn" type="button" title="提取文档进群聊上下文（txt/md/csv/json/html）">文档</button>
+          <input id="group-doc-file" type="file" accept=".txt,.md,.markdown,.csv,.json,.log,.html,.htm,.xml" hidden />
         </div>
         ${coordPopupOpen ? `<div class="coord-popup-backdrop" id="coord-popup-backdrop"><div class="coord-popup" role="dialog" aria-label="协调">
           <div class="coord-popup-head"><span class="coord-title">协调</span><button id="coord-close" type="button" title="关闭" aria-label="关闭">✕</button></div>
@@ -4330,7 +4363,6 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
             </div>${led.length?`<div class="coord-ledger">${led.map(e=>`<span>${escapeHtml(e.from)}→${escapeHtml(e.to)} ${{pending:"等待中",done:"已完成",pass:"已静默",failed:"已超时"}[e.status]}</span>`).join("")}</div>`:""}`; })()}
         </div></div>` : ""}
         ${groupComposerAlert ? `<div class="group-composer-alert" role="alert"><span>${escapeHtml(groupComposerAlert)}</span>${sequentialDispatchActive ? `<button id="group-sequential-skip" type="button" title="手动跳过当前等待的成员">跳过他</button>` : ""}<button id="group-composer-alert-close" type="button" title="关闭提示" aria-label="关闭提示">✕</button></div>` : ""}
-        <div id="group-target-hint" class="group-composer-hint">${escapeHtml(targetHint)}</div>
         <div class="group-input-wrap">
           <div id="group-mention-menu" class="group-mention-menu" hidden></div>
           <div class="group-input-row">
@@ -4399,8 +4431,6 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
           </div>
           </div>` : ""}
           </div>
-            <button id="group-doc-btn" class="btn group-doc-btn" type="button" title="提取文档进群聊上下文（txt/md/csv/json/html）">文档</button>
-            <input id="group-doc-file" type="file" accept=".txt,.md,.markdown,.csv,.json,.log,.html,.htm,.xml" hidden />
             <textarea
               id="group-chat-input"
               class="group-chat-input"
@@ -4637,6 +4667,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelector("#mobile-provider-btn")?.addEventListener("click", (ev) => {
     ev.stopPropagation();
     mobileProviderMenuOpen = !mobileProviderMenuOpen;
+    if (mobileProviderMenuOpen) closeAllDropdowns("provider");
     render(); restoreScrollPosition();
   });
   document.querySelector("[data-close-provider-menu]")?.addEventListener("click", () => {
@@ -4916,7 +4947,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
   });
 
-  document.querySelector("#captain-menu-btn")?.addEventListener("click", () => { captainMenuOpen = !captainMenuOpen; render(); });
+  document.querySelector("#captain-menu-btn")?.addEventListener("click", () => { captainMenuOpen = !captainMenuOpen; if (captainMenuOpen) closeAllDropdowns("captain"); render(); });
   document.querySelectorAll<HTMLButtonElement>("[data-captain-value]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       if (!state.activeGroupId) return;
@@ -4964,16 +4995,17 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document.querySelector("#group-members-toggle-btn")?.addEventListener("click", () => {
     groupMembersOpen = !groupMembersOpen;
-    if (groupMembersOpen) groupEditOpen = false;
+    if (groupMembersOpen) closeAllDropdowns("members");
     rerenderPreservingScroll();
   });
   document.querySelector("#group-edit-toggle-btn")?.addEventListener("click", () => {
     groupEditOpen = !groupEditOpen;
-    if (groupEditOpen) groupMembersOpen = false;
+    if (groupEditOpen) closeAllDropdowns("edit");
     rerenderPreservingScroll();
   });
   document.querySelector("#group-target-menu-btn")?.addEventListener("click", () => {
     groupTargetMenuOpen = !groupTargetMenuOpen;
+    if (groupTargetMenuOpen) closeAllDropdowns("target");
     rerenderPreservingScroll();
   });
 
@@ -5161,7 +5193,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelector("#group-composer-alert-close")?.addEventListener("click",()=>{ groupComposerAlert=""; render(); });
   document.querySelector("#group-sequential-skip")?.addEventListener("click",()=>{ sequentialSkipRequested = true; groupComposerAlert = "正在跳过当前成员，继续下一位…"; render(); });
   document.querySelector("#coord-popup-backdrop")?.addEventListener("click",(e)=>{ if(e.target===e.currentTarget){ coordPopupOpen=false; render(); } });
-  document.querySelector("#coord-open")?.addEventListener("click",()=>{ coordPopupOpen=true; render(); });
+  document.querySelector("#coord-open")?.addEventListener("click",()=>{ coordPopupOpen=true; closeAllDropdowns("coord"); render(); });
   const submitGroupMessage = async () => {
     const gid = state.activeGroupId;
     if (!gid) { groupComposerAlert = "还没选中群聊，先选一个群再发送"; render(); return; }
@@ -7687,6 +7719,36 @@ document.addEventListener("change", async (ev) => {
     groupComposerAlert = `已提取文档「${file.name}」${text.length} 字进输入框，@成员发送即可带上下文`;
   }
   render();
+});
+
+// 点空白自动收回：点在弹窗/下拉内部或其入口按钮上不收，点外面全收。
+// 用冒泡 click（入口/选项自己的处理先跑），不抢底层按钮和输入框的点击与焦点；
+// 已被 render 换掉的旧节点（选项已处理）直接跳过。保存/同步/安装中大弹窗
+// 走原取消按钮的守卫，不误关；更新弹窗点空白等同「暂不更新」记住版本。
+document.addEventListener("click", (ev) => {
+  const t = ev.target as HTMLElement | null;
+  if (!t || !t.isConnected) return;
+  const inside = t.closest(
+    ".modal-card, .coord-popup, .palette-box, .group-members-panel, .group-edit-panel, " +
+    ".captain-menu, .group-target-menu, .mobile-provider-menu, #group-mention-menu, " +
+    "#group-members-toggle-btn, #group-edit-toggle-btn, #captain-menu-btn, " +
+    "#group-target-menu-btn, #mobile-provider-btn, #coord-open, #group-chat-input"
+  );
+  if (inside) {
+    // 点回输入框打字：收掉点名等下拉，但保留刚唤起的 @ 菜单
+    if (t.closest("#group-chat-input") && closeAllDropdowns(undefined, true)) {
+      rerenderPreservingScroll();
+      const input = document.querySelector<HTMLTextAreaElement>("#group-chat-input");
+      input?.focus();
+      input?.click(); // 重新唤起 @ 菜单（若光标处有 @ 查询）
+    }
+    return;
+  }
+  const changed = closeAllDropdowns();
+  if (modal.kind !== "none") {
+    document.querySelector<HTMLButtonElement>("#modal-cancel-btn")?.click();
+  }
+  if (changed) rerenderPreservingScroll();
 });
 
 void bootstrap();
