@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rename-external-agent"
+description = "Enables the rename_external_agent command without any pre-configured scope."
+commands.allow = ["rename_external_agent"]
+
+[[permission]]
+identifier = "deny-rename-external-agent"
+description = "Denies the rename_external_agent command without any pre-configured scope."
+commands.deny = ["rename_external_agent"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-upsert-custom-provider"
+description = "Enables the upsert_custom_provider command without any pre-configured scope."
+commands.allow = ["upsert_custom_provider"]
+
+[[permission]]
+identifier = "deny-upsert-custom-provider"
+description = "Denies the upsert_custom_provider command without any pre-configured scope."
+commands.deny = ["upsert_custom_provider"]

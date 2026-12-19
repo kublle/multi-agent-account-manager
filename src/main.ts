@@ -1389,7 +1389,7 @@ async function setModal(next: ModalMode): Promise<void> {
       });
     } catch (err) {
       if (snapshot) {
-        snapshot = { ...snapshot, notice: String(err) };
+        snapshot = { ...snapshot, notice: friendlyError(err) };
       }
     }
   }
@@ -1417,6 +1417,13 @@ async function setModal(next: ModalMode): Promise<void> {
 
 const CALL_COMMAND_TIMEOUT_MS = 15000;
 let callCommandSeq = 0;
+
+function friendlyError(err: unknown): string {
+  const raw = String(err);
+  return raw.includes("not allowed by ACL")
+    ? "这个功能被应用权限拦下了，已在新版修复，请更新后重试"
+    : raw;
+}
 
 async function callCommand(
   cmd: string,
@@ -1462,6 +1469,7 @@ async function callCommand(
     syncViewModeFromSnapshot(snapshot);
     return true;
   } catch (err) {
+    const friendlyErr = friendlyError(err);
     if (
       ((cmd === "add_account" || cmd === "upsert_custom_provider") && modal.kind === "add") ||
       (cmd === "rename_account" && modal.kind === "rename") ||
@@ -1474,9 +1482,9 @@ async function callCommand(
         modal.kind === "external-agents") ||
       (cmd === "update_app_settings" && modal.kind === "settings")
     ) {
-      modal.error = String(err);
+      modal.error = friendlyErr;
     } else if (snapshot) {
-      snapshot = { ...snapshot, notice: String(err) };
+      snapshot = { ...snapshot, notice: friendlyError(err) };
     }
     return false;
   } finally {
@@ -5948,7 +5956,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       await invoke<void>("reveal_downloaded_file", { downloadId });
     } catch (err) {
       if (snapshot) {
-        snapshot = { ...snapshot, notice: String(err) };
+        snapshot = { ...snapshot, notice: friendlyError(err) };
         rerenderPreservingScroll();
       }
     }
@@ -6022,7 +6030,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       } catch (err) {
         button.dataset.copyLabel = "复制登录凭证";
         if (snapshot?.selectedProviderId === provider.id) {
-          snapshot = { ...snapshot, notice: String(err) };
+          snapshot = { ...snapshot, notice: friendlyError(err) };
           rerenderPreservingScroll();
         }
       } finally {

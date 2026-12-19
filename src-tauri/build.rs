@@ -46,6 +46,10 @@ const APP_COMMANDS: &[&str] = &[
   "stop_lan_sync_share",
   "pull_lan_sync_share",
   "scan_sync_qr_code",
+  "trigger_provider_quota_sync",
+  "upsert_custom_provider",
+  "set_group_captain",
+  "rename_external_agent",
 ];
 
 fn main() {
