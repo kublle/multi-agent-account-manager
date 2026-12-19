@@ -77,6 +77,50 @@ const PLATFORM_PRESETS: Array<{ id: string; label: string; entryUrl: string }> =
   { id: "__custom__", label: "自定义网址", entryUrl: "" },
 ];
 
+// —— 国内 / 国外区分（2026-12-19 爹爹确认：Today AI、Qoder、Tabbit 归国内）——
+// 只影响显示分组与群聊喊人范围，不动登录、多账号隔离与防风控间隔。
+type ProviderRegion = "domestic" | "foreign";
+const DOMESTIC_PROVIDER_IDS = new Set([
+  "doubao", "xiaodou", "deepseek", "deepseek-harness", "yuanbao",
+  "tiangong", "xingchen", "workbuddy", "todayai", "qoder", "tabbit",
+]);
+const FOREIGN_PROVIDER_IDS = new Set([
+  "muse", "chatgpt", "grok", "gemini", "claude", "hark",
+]);
+// 自定义网址添加时自己选国内/国外，选择存本机（后端无此字段，不改存储结构）。
+const CUSTOM_REGION_KEY = "zhiqun_custom_provider_regions";
+function customProviderRegions(): Record<string, ProviderRegion> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(CUSTOM_REGION_KEY) || "{}") as Record<string, unknown>;
+    const out: Record<string, ProviderRegion> = {};
+    for (const [k, v] of Object.entries(raw)) if (v === "domestic" || v === "foreign") out[k] = v;
+    return out;
+  } catch { return {}; }
+}
+function providerRegion(providerId: string): ProviderRegion | null {
+  const id = providerId === "dsh" ? "deepseek-harness" : providerId;
+  if (DOMESTIC_PROVIDER_IDS.has(id)) return "domestic";
+  if (FOREIGN_PROVIDER_IDS.has(id)) return "foreign";
+  return customProviderRegions()[id] ?? null;
+}
+const regionLabel = (r: ProviderRegion | null) => r === "domestic" ? "国内" : r === "foreign" ? "国外" : "自定义";
+function regionTagHtml(providerId: string): string {
+  const r = providerRegion(providerId);
+  return `<span class="region-tag ${r ?? "custom"}">${regionLabel(r)}</span>`;
+}
+type RegionFilter = "all" | ProviderRegion;
+let regionFilter: RegionFilter = (() => {
+  try { const v = localStorage.getItem("zhiqun_region_filter"); return v === "domestic" || v === "foreign" ? v : "all"; }
+  catch { return "all"; }
+})();
+function renderRegionFilter(): string {
+  const opts: Array<{ id: RegionFilter; label: string }> = [
+    { id: "all", label: "全部" }, { id: "domestic", label: "国内" }, { id: "foreign", label: "国外" },
+  ];
+  return `<div class="region-filter" role="tablist" aria-label="国内国外筛选">${opts.map((o) =>
+    `<button class="region-filter-btn ${o.id} ${regionFilter === o.id ? "active" : ""}" data-region-filter="${o.id}" type="button">${o.label}</button>`).join("")}</div>`;
+}
+
 // Muse/Hark 有额度接口、小豆走原生额度同步（quotaText 直接透传显示）；
 // 其余平台识别不了额度，卡片显示“额度未识别”，不能一直转圈，也不能写成无额度。
 const QUOTA_PROVIDER_IDS = new Set(["muse", "hark", "xiaodou", "chatgpt", "claude", "workbuddy", "xingchen", "todayai", "doubao", "grok"]);
@@ -213,7 +257,7 @@ function canonicalProviderId(id: string): string {
   return id === "dsh" ? "deepseek-harness" : id;
 }
 
-function topProviderOptions(snapshot: ManagerSnapshot): Array<{ id: string; label: string; added: boolean }> {
+function topProviderOptions(snapshot: ManagerSnapshot): Array<{ id: string; label: string; added: boolean; region: ProviderRegion | null }> {
   const byId = new Map(snapshot.providers.map((p) => [canonicalProviderId(p.id as string), p]));
   const options = PLATFORM_PRESETS.map((preset) => {
     const existing = byId.get(preset.id);
@@ -229,11 +273,12 @@ function topProviderOptions(snapshot: ManagerSnapshot): Array<{ id: string; labe
       // 未添加后缀缩短为「·未加」，给下拉宽度留给平台名本身。
       label: added && existing ? existing.name : `${preset.label}·未加`,
       added,
+      region: providerRegion(preset.id),
     };
   });
   for (const p of snapshot.providers) {
     if (canonicalProviderId(p.id) !== "codex" && !PLATFORM_PRESETS.some((preset) => preset.id === canonicalProviderId(p.id))) {
-      options.push({ id: p.id, label: p.name, added: true });
+      options.push({ id: p.id, label: p.name, added: true, region: providerRegion(p.id) });
     }
   }
   return options;
@@ -241,7 +286,7 @@ function topProviderOptions(snapshot: ManagerSnapshot): Array<{ id: string; labe
 
 type ModalMode =
   | { kind: "none" }
-  | ({ kind: "add"; providerId: ProviderId; platformChoice?: string; customNameDraft?: string; customUrlDraft?: string } & AccountDraft)
+  | ({ kind: "add"; providerId: ProviderId; platformChoice?: string; customNameDraft?: string; customUrlDraft?: string; regionDraft?: ProviderRegion } & AccountDraft)
   | ({ kind: "rename"; account: AccountRecord } & AccountDraft)
   | { kind: "remove"; account: AccountRecord }
   | {
@@ -2465,6 +2510,12 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
               ${isDshChoice ? `<div class="modal-hint">DeepSeek Harness（DSH）没有官方托管入口：先在电脑上跑 dsh web，再用隧道（如 Cloudflare Tunnel / frp）把本地服务映射成 https 地址填到这里；不要把 dsh web 直接裸奔公网。</div>` : ""}
               <label class="modal-desc" for="modal-custom-name-input">平台名称</label>
               <input id="modal-custom-name-input" class="modal-input" maxlength="40" placeholder="例如：我的智能体" value="${escapeHtml(addModal?.customNameDraft ?? "")}" ${saving ? "disabled" : ""} />
+              ${platformChoice === "__custom__" ? `
+              <label class="modal-desc">归国内还是国外</label>
+              <div class="preset-chips">
+                <button class="preset-chip ${(addModal?.regionDraft ?? "domestic") === "domestic" ? "active" : ""}" data-custom-region="domestic" type="button">国内</button>
+                <button class="preset-chip ${addModal?.regionDraft === "foreign" ? "active" : ""}" data-custom-region="foreign" type="button">国外</button>
+              </div>` : ""}
               <label class="modal-desc" for="modal-custom-url-input">智能体网址</label>
               <input id="modal-custom-url-input" class="modal-input" maxlength="512" placeholder="https://example.com/chat" value="${escapeHtml(addModal?.customUrlDraft ?? "")}" autocomplete="off" spellcheck="false" ${saving ? "disabled" : ""} />
             ` : ""}
@@ -2525,8 +2576,12 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
       state.accounts.filter((a) => isAccountGroupEligible(state, a)).length + extAgents.length;
     const ineligibleCount = state.accounts.length + extAgents.length - eligibleCount;
 
-    const providerGroupsHtml = state.providers
+    const providerGroupsHtml = [...state.providers]
       .filter((p) => p.enabled)
+      .sort((a, b) => {
+        const rank = (id: string) => providerRegion(id) === "domestic" ? 0 : providerRegion(id) === "foreign" ? 1 : 2;
+        return rank(a.id) - rank(b.id);
+      })
       .map((p) => {
         const accs = state.accounts.filter((a) => {
           if (a.providerId !== p.id) return false;
@@ -2540,7 +2595,7 @@ function renderModal(state: ManagerSnapshot, _provider: ProviderInfo): string {
         if (accs.length === 0) return "";
         return `
           <div class="group-picker-section">
-            <div class="group-picker-provider">${renderProviderLogo(p, "group-picker-plogo")}<span>${escapeHtml(p.shortName)}</span></div>
+            <div class="group-picker-provider">${renderProviderLogo(p, "group-picker-plogo")}<span>${escapeHtml(p.shortName)}</span>${regionTagHtml(p.id)}</div>
             <div class="group-member-list">
               ${accs
                 .map((acc) => {
@@ -3216,7 +3271,7 @@ function renderMiddleContent(state: ManagerSnapshot, provider: ProviderInfo): st
               </div>
               <div class="account-meta">
                 <div class="account-alias-row">
-                  <span class="account-alias">${escapeHtml(acc.alias)}</span>
+                  <span class="account-alias">${escapeHtml(acc.alias)}</span>${regionTagHtml(acc.providerId)}
                   ${shortcutHint}
                   ${proxyBadgeHtml}
                   ${timezoneBadgeHtml}
@@ -3256,7 +3311,7 @@ function renderMiddleContent(state: ManagerSnapshot, provider: ProviderInfo): st
   return `
     <div class="column-header">
       <div class="provider-title-wrap">
-        <span class="provider-title">${escapeHtml(provider.name)}</span>
+        <span class="provider-title">${escapeHtml(provider.name)}</span>${regionTagHtml(provider.id)}
         ${
           !provider.enabled
             ? `<span class="status-pill">${escapeHtml(provider.statusText)}</span>`
@@ -3267,6 +3322,7 @@ function renderMiddleContent(state: ManagerSnapshot, provider: ProviderInfo): st
       </div>
       <div class="header-actions">${headerBtnHtml}</div>
     </div>
+    ${renderRegionFilter()}
     ${listToolbarHtml}
     ${noticeHtml}
     ${conflictsHtml}
@@ -4117,7 +4173,11 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
             <div class="group-dropdown-wrap group-members-wrap">
             <button id="group-members-toggle-btn" class="count-badge group-members-badge ${groupMembersOpen ? "active" : ""}" type="button" aria-expanded="${groupMembersOpen}" aria-haspopup="true" title="点击展开本群成员">${activeGroup.members.length} 位成员 ${groupMembersOpen ? "▴" : "▾"}</button>
           ${groupMembersOpen ? `<div class="group-dropdown-panel group-members-panel" role="menu"><div class="group-member-bar">
-            ${groupByMemberCategory(state, memberEntries)
+            ${(["domestic", "foreign", null] as Array<ProviderRegion | null>).map((region) => {
+              const regionEntries = memberEntries.filter((m) => providerRegion(m.key.providerId) === region);
+              if (!regionEntries.length) return "";
+              return `<div class="member-region-group"><div class="member-region-label ${region ?? "custom"}">${region ? `${regionLabel(region)}成员` : "其他成员"}</div>` +
+                groupByMemberCategory(state, regionEntries)
               .map(
                 (cat) => `
                   <div class="member-category-group">
@@ -4153,7 +4213,8 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
                   </div>
                 `
               )
-              .join("")}
+              .join("") + `</div>`;
+            }).join("")}
           </div></div>` : ""}
             </div>
             <div class="group-dropdown-wrap group-edit-wrap">
@@ -4235,6 +4296,12 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
           ${groupTargetMenuOpen ? `<div class="group-target-menu">
           <div class="group-target-chips grouped">
           <button class="group-target-chip ${allSelected ? "active" : ""}" data-group-target="all" type="button" title="明确点选后全体按顺序逐个回复；再点一次取消">全体成员</button>
+          ${(["domestic", "foreign"] as ProviderRegion[]).map((r) => {
+            const regionMembers = memberEntries.filter((m) => !m.loggedOut && providerRegion(m.key.providerId) === r);
+            if (!regionMembers.length) return "";
+            const regionAllSelected = regionMembers.every((m) => selectedTargets.some((t) => sameAccountKey(t, m.key)));
+            return `<button class="group-target-chip region-chip ${r} ${regionAllSelected ? "active" : ""}" data-group-target-region="${r}" type="button" title="只喊${regionLabel(r)}成员，按顺序逐个回复，没回不许抢答；再点一次取消">@${regionLabel(r)}全体</button>`;
+          }).join("")}
           ${targetCategories
             .map((cat) => {
               const allCatSelected =
@@ -4362,7 +4429,14 @@ function render(): void {
                 )
                 .join("")}
             </select>
-            ${mobileProviderMenuOpen ? `<div class="mobile-provider-backdrop" data-close-provider-menu="1"></div><div class="mobile-provider-menu" role="listbox">${topProviderOptions(snapshot).map((opt) => `<button class="mobile-provider-item ${opt.id === provider.id ? "active" : ""}" data-mobile-provider="${escapeHtml(opt.id)}" type="button">${escapeHtml(opt.label)}</button>`).join("")}</div>` : ""}
+            ${mobileProviderMenuOpen ? `<div class="mobile-provider-backdrop" data-close-provider-menu="1"></div><div class="mobile-provider-menu" role="listbox">${(["domestic", "foreign", null] as Array<ProviderRegion | null>)
+              .filter((r) => regionFilter === "all" || r === regionFilter)
+              .map((r) => {
+                const opts = topProviderOptions(snapshot!).filter((o) => o.region === r);
+                if (!opts.length) return "";
+                return `<div class="mobile-provider-group-label ${r ?? "custom"}">${r ? `${regionLabel(r)}智能体` : "自定义"}</div>` +
+                  opts.map((opt) => `<button class="mobile-provider-item ${opt.id === provider.id ? "active" : ""}" data-mobile-provider="${escapeHtml(opt.id)}" type="button">${escapeHtml(opt.label)}${regionTagHtml(opt.id)}</button>`).join("");
+              }).join("")}</div>` : ""}
           </div>
           <button id="mobile-online-agents-btn" class="mobile-top-btn mobile-online-btn" type="button" aria-label="查看在线智能体列表"><span class="online-agent-dot" aria-hidden="true"></span>全体在线 ${onlineAgentEntries(snapshot).length}</button>
           <div class="mobile-tabs-right">
@@ -4392,17 +4466,18 @@ function render(): void {
               <span class="rail-label">群聊</span>
             </button>
             <div class="rail-divider"></div>
-            ${snapshot.providers
-              .map(
-                (p) => `
-                <button class="rail-btn ${!isGroupsView && p.id === provider.id ? "active" : ""} ${!p.enabled ? "disabled" : ""}" data-provider="${escapeHtml(p.id)}" title="${escapeHtml(p.name)}" type="button">
+            ${(["domestic", "foreign", null] as Array<ProviderRegion | null>)
+              .filter((r) => regionFilter === "all" || r === regionFilter)
+              .map((r) => {
+                const ps = snapshot!.providers.filter((p) => providerRegion(p.id) === r);
+                if (!ps.length) return "";
+                return `<div class="rail-region-label ${r ?? "custom"}">${regionLabel(r)}</div>` + ps.map((p) => `
+                <button class="rail-btn ${!isGroupsView && p.id === provider.id ? "active" : ""} ${!p.enabled ? "disabled" : ""}" data-provider="${escapeHtml(p.id)}" title="${escapeHtml(p.name)}（${regionLabel(providerRegion(p.id))}）" type="button">
                   <div class="rail-logo-box">${renderProviderLogo(p, "rail-logo-img")}</div>
                   <span class="rail-label">${escapeHtml(p.shortName)}</span>
                   ${!p.enabled ? `<span class="rail-pending-tag">待接入</span>` : ""}
-                </button>
-              `
-              )
-              .join("")}
+                </button>`).join("");
+              }).join("")}
           </div>
           <div class="rail-footer">
             <button
@@ -4856,6 +4931,43 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     rerenderPreservingScroll();
   });
 
+  document.querySelectorAll<HTMLElement>("[data-region-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const v = btn.dataset.regionFilter;
+      regionFilter = v === "domestic" || v === "foreign" ? v : "all";
+      try { localStorage.setItem("zhiqun_region_filter", regionFilter); } catch { /* 忽略 */ }
+      rerenderPreservingScroll();
+    });
+  });
+  document.querySelectorAll<HTMLElement>("[data-custom-region]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (modal.kind !== "add") return;
+      modal.regionDraft = btn.dataset.customRegion === "foreign" ? "foreign" : "domestic";
+      render();
+    });
+  });
+  document.querySelectorAll<HTMLElement>("[data-group-target-region]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const gid = state.activeGroupId;
+      const region = btn.dataset.groupTargetRegion;
+      if (!gid || (region !== "domestic" && region !== "foreign")) return;
+      const activeGroup = state.groupChats.find((g) => g.id === gid);
+      if (!activeGroup) return;
+      // 只喊一边：按成员顺序锁定该区成员，顺序锁不变，没回不许抢答。
+      const regionMembers = activeGroup.members.filter((m) =>
+        !resolveMemberMeta(state, m).loggedOut && providerRegion(m.providerId) === region);
+      if (!regionMembers.length) return;
+      const current = [...(groupTargets[gid] ?? [])];
+      const allIn = regionMembers.every((cm) => current.some((cur) => sameAccountKey(cur, cm)));
+      groupTargets[gid] = allIn
+        ? current.filter((cur) => !regionMembers.some((cm) => sameAccountKey(cur, cm)))
+        : [...current.filter((cur) => !regionMembers.some((cm) => sameAccountKey(cur, cm))),
+           ...regionMembers.map((cm) => ({ providerId: cm.providerId, uuid: cm.uuid }))];
+      if ((groupTargets[gid] ?? []).length > 0) groupAllSelected[gid] = false;
+      groupTargetMenuOpen = false;
+      rerenderPreservingScroll();
+    });
+  });
   document.querySelector('[data-group-target="all"]')?.addEventListener("click", () => {
     if (!state.activeGroupId) return;
     const gid = state.activeGroupId;
@@ -7038,6 +7150,13 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
               currentModal.saving = false;
               render();
               return;
+            }
+            if (choice === "__custom__") {
+              try {
+                const map = customProviderRegions();
+                map[slug] = currentModal.regionDraft ?? "domestic";
+                localStorage.setItem(CUSTOM_REGION_KEY, JSON.stringify(map));
+              } catch { /* 忽略 */ }
             }
             currentModal.providerId = slug;
           } else if (preset) {

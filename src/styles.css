@@ -4839,3 +4839,34 @@ body,
 :root[data-theme="dark"] .group-chat-input{backdrop-filter:none;background:#151c2d}
 :root[data-theme="dark"] .group-chat-header{backdrop-filter:none}
 .group-chat-input{transition:none}
+
+/* —— 国内/国外区分（2026-12-19）—— */
+.region-filter{display:flex;gap:4px;padding:8px 12px 0}
+.region-filter-btn{flex:1;height:30px;border:1px solid var(--border-strong);background:var(--list-bg);color:var(--text-main);border-radius:9px;font-size:13px;cursor:pointer}
+.region-filter-btn.active{font-weight:700;color:#fff;border-color:transparent;background:var(--primary)}
+.region-filter-btn.domestic.active{background:#dc2626}
+.region-filter-btn.foreign.active{background:#2563eb}
+.region-tag{display:inline-flex;align-items:center;margin-left:6px;padding:1px 6px;border-radius:999px;font-size:10px;line-height:16px;vertical-align:middle;white-space:nowrap}
+.region-tag.domestic{background:rgba(220,38,38,.14);color:#dc2626}
+.region-tag.foreign{background:rgba(37,99,235,.14);color:#2563eb}
+.region-tag.custom{background:rgba(100,116,139,.16);color:#64748b}
+.mobile-provider-group-label{font-size:11px;font-weight:700;padding:6px 10px 2px;color:var(--text-muted,#64748b)}
+.mobile-provider-group-label.domestic{color:#dc2626}
+.mobile-provider-group-label.foreign{color:#2563eb}
+.mobile-provider-item .region-tag{float:right}
+.rail-region-label{font-size:10px;font-weight:700;text-align:center;padding:6px 0 2px;color:#64748b}
+.rail-region-label.domestic{color:#dc2626}
+.rail-region-label.foreign{color:#2563eb}
+.group-target-chip.region-chip.domestic{border-color:rgba(220,38,38,.5);color:#dc2626}
+.group-target-chip.region-chip.foreign{border-color:rgba(37,99,235,.5);color:#2563eb}
+.group-target-chip.region-chip.domestic.active{background:#dc2626;color:#fff}
+.group-target-chip.region-chip.foreign.active{background:#2563eb;color:#fff}
+.preset-chip.active{background:var(--primary);color:#fff;border-color:transparent}
+.mobile-provider-menu{width:216px}
+.mobile-provider-item{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.mobile-provider-item .region-tag{float:none;margin-left:auto;flex:0 0 auto}
+.member-region-group{display:flex;flex-direction:column;gap:6px;width:100%}
+.member-region-label{font-size:11px;font-weight:700;padding:4px 2px 0;color:#64748b}
+.member-region-label.domestic{color:#dc2626}
+.member-region-label.foreign{color:#2563eb}
+.member-region-label.custom{color:#64748b}
