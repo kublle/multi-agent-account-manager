@@ -4878,3 +4878,17 @@ body,
 .group-msg img{content-visibility:auto}
 :root[data-theme="dark"] .mobile-tabs,:root[data-theme="dark"] .group-composer{backdrop-filter:none;-webkit-backdrop-filter:none}
 #group-sequential-skip{flex:none;border:1px solid rgba(255,255,255,.35);background:transparent;color:inherit;border-radius:999px;padding:2px 10px;font-size:12px}
+
+/* 借原版5项：命令面板 + 性能模式 + 文档按钮 */
+.palette-backdrop{position:fixed;inset:0;background:rgba(2,6,20,.6);z-index:300;display:flex;align-items:flex-start;justify-content:center;padding-top:12vh}
+.palette-box{width:min(92vw,480px);background:#151c2d;border:1px solid var(--border-strong,#334155);border-radius:16px;padding:12px;box-shadow:0 18px 50px rgba(0,0,0,.5)}
+.palette-input{width:100%;box-sizing:border-box;padding:11px 12px;border-radius:10px;border:1px solid var(--border,#1e293b);background:#0b101d;color:var(--text-main,#e2e8f0);font-size:15px}
+.palette-list{max-height:46vh;overflow:auto;margin-top:8px}
+.palette-item{display:flex;justify-content:space-between;gap:10px;width:100%;padding:10px 12px;border:0;border-radius:10px;background:transparent;color:var(--text-main,#e2e8f0);text-align:left;cursor:pointer}
+.palette-item:hover{background:rgba(59,130,246,.18)}
+.palette-item small{color:var(--text-muted,#94a3b8)}
+.palette-empty{padding:14px;color:var(--text-muted,#94a3b8)}
+.palette-foot{display:flex;justify-content:space-between;align-items:center;margin-top:8px;font-size:12px;color:var(--text-muted,#94a3b8)}
+.palette-foot button{background:rgba(59,130,246,.16);color:#93c5fd;border:1px solid rgba(96,165,250,.4);border-radius:999px;padding:5px 10px;cursor:pointer}
+.group-doc-btn{flex:0 0 auto}
+:root[data-perf="1"] *{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;animation:none!important;transition:none!important;box-shadow:none!important}

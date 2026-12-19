@@ -1203,6 +1203,14 @@ pub fn save_store_atomic(path: &Path, store: &AccountsStoreFile) -> Result<(), S
   if let Some(parent) = path.parent() {
     fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败: {e}"))?;
   }
+  // 借原版 SQLite 防覆盖机制思路：现有文件已损坏时停写，绝不覆盖冲掉原数据。
+  if path.exists() {
+    if let Ok(prev_raw) = fs::read_to_string(path) {
+      if !prev_raw.trim().is_empty() && serde_json::from_str::<Value>(&prev_raw).is_err() {
+        return Err("现有 accounts.json 已损坏，已停写保护原文件，请先备份恢复再保存".to_string());
+      }
+    }
+  }
   let bytes = serde_json::to_vec_pretty(store).map_err(|e| format!("序列化配置失败: {e}"))?;
   let tmp_path = path.with_file_name(format!(".accounts.json.tmp.{}", Uuid::new_v4().simple()));
   write_file_synced(&tmp_path, &bytes)?;

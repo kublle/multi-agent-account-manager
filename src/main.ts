@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import "./styles.css";
 import { PROVIDER_LOGO_DATA } from "./provider-logos";
 import * as coord from "./group-coordination";
+import * as borrow from "./upstream-borrow";
 import type {
   AccountKey,
   AccountRecord,
@@ -590,6 +591,8 @@ let groupScrolledToBottom = true;
 let forceGroupScrollBottom = false;
 let groupSending = false;
 let groupComposerAlert = "";
+let paletteOpen = false;
+let paletteQuery = "";
 // 顺序锁：群聊派发全局串行队列 + 当前链进行标记（发送按钮/提示据此锁定）
 let sequentialDispatchActive = false;
 let groupDispatchChain: Promise<unknown> = Promise.resolve();
@@ -1643,13 +1646,17 @@ async function settleReplyWithAutoRetry(
   groupComposerAlert = statusOnly ? `@${name} 只抓到状态行没抓到正文，正在自动重试 1 次…` : `@${name} 回复失败，正在自动重试 1 次…`;
   render(); restoreScrollPosition();
   const ok = await callCommand("retry_group_message", { groupId, msgId: msg.id });
-  if (!ok) return msg;
+  if (!ok) { if (msg.sender) borrow.markAccountCooldown(msg.sender.providerId, msg.sender.uuid); return msg; }
   const retried = await waitForReplyMsg(
     groupId,
     (msgs) => msgs.find((m) => m.id === msg.id),
     GROUP_REPLY_WAIT_TIMEOUT_MS
   );
-  return retried ?? msg;
+  const finalMsg = retried ?? msg;
+  if (finalMsg.status === "error" || isStatusOnlyReply(finalMsg)) {
+    if (finalMsg.sender) borrow.markAccountCooldown(finalMsg.sender.providerId, finalMsg.sender.uuid);
+  }
+  return finalMsg;
 }
 
 function replyFailureReason(name: string, msg: GroupChatMessage | null, timedOut: boolean): string {
@@ -3977,6 +3984,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
       ext: meta.ext,
       providerShort: meta.providerShort,
       alias: meta.alias,
+      displayAlias: meta.alias,
       loggedOut: meta.loggedOut,
       warm: meta.warm,
       online: meta.online,
@@ -3988,6 +3996,9 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
     };
   });
 
+  // @渠道消同名歧义：同名成员显示 @名字（平台）
+  borrow.disambiguateLabels(memberEntries.map((m) => ({ alias: m.alias, providerLabel: m.providerShort })))
+    .forEach((label, i) => { memberEntries[i].displayAlias = label; });
   const targetCategories = groupByMemberCategory(
     state,
     memberEntries.filter((m) => !m.loggedOut)
@@ -4376,7 +4387,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
                             data-group-target-provider="${escapeHtml(m.key.providerId)}"
                             data-group-target-uuid="${escapeHtml(m.key.uuid)}"
                             type="button"
-                          >${orderPrefix}@${escapeHtml(m.alias)}</button>
+                          >${orderPrefix}@${escapeHtml(m.displayAlias ?? m.alias)}</button>
                         `;
                       })
                       .join("")}
@@ -4388,6 +4399,8 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
           </div>
           </div>` : ""}
           </div>
+            <button id="group-doc-btn" class="btn group-doc-btn" type="button" title="提取文档进群聊上下文（txt/md/csv/json/html）">文档</button>
+            <input id="group-doc-file" type="file" accept=".txt,.md,.markdown,.csv,.json,.log,.html,.htm,.xml" hidden />
             <textarea
               id="group-chat-input"
               class="group-chat-input"
@@ -4560,6 +4573,7 @@ function render(): void {
     `;
   }
 
+  if (paletteOpen) root.insertAdjacentHTML("beforeend", paletteHtml());
   bindEvents(snapshot, provider);
   if (accountInputSelection) {
     const input = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(
@@ -5216,6 +5230,21 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         ...effectiveTargets.filter((t) => sameAccountKey(t, cap)),
         ...effectiveTargets.filter((t) => !sameAccountKey(t, cap)),
       ];
+    }
+    // 失败冷却切号：冷却中的成员自动换同平台没冷却的成员，没得换保留并提示
+    {
+      const swapped: string[] = [];
+      effectiveTargets = effectiveTargets.map((t) => {
+        if (borrow.accountCooldownLeftSec(t.providerId, t.uuid) === 0) return t;
+        const alt = borrow.pickNonCooldown((group?.members ?? []).filter((m) =>
+          m.providerId === t.providerId && !sameAccountKey(m, t) &&
+          !effectiveTargets.some((x) => sameAccountKey(x, m)) &&
+          !resolveMemberMeta(state, m).loggedOut));
+        if (!alt) return t;
+        swapped.push(`@${resolveMemberMeta(state, t).alias} 冷却中，已切到 @${resolveMemberMeta(state, alt).alias}`);
+        return { providerId: alt.providerId, uuid: alt.uuid };
+      });
+      if (swapped.length) groupComposerAlert = swapped.join("；");
     }
     if (!coord.budgetCheck(gid)) { groupComposerAlert = "触发太频繁，已防刷屏限流，稍等一分钟"; render(); return; }
     // 台账由顺序派发层逐个记录（派到谁记谁），不在这里一次性全记。
@@ -7588,5 +7617,76 @@ async function bootstrap(): Promise<void> {
     }
   });
 }
+
+// —— 借原版5项：命令面板/性能模式/文档提取（委托监听，render 重建不丢）——
+borrow.setPerfMode(borrow.perfModeOn());
+function paletteItems(): borrow.PaletteItem[] {
+  if (!snapshot) return [];
+  const items: borrow.PaletteItem[] = [];
+  for (const g of snapshot.groupChats) items.push({ kind: "group", label: g.name, sub: `群聊 · ${g.members.length} 位成员`, groupId: g.id });
+  for (const a of snapshot.accounts) {
+    const prov = snapshot.providers.find((x) => x.id === a.providerId);
+    items.push({ kind: "account", label: a.alias, sub: `账号 · ${prov?.name ?? a.providerId}`, providerId: a.providerId, uuid: a.uuid });
+  }
+  for (const pr of snapshot.providers) items.push({ kind: "provider", label: pr.name, sub: "平台", providerId: pr.id });
+  return items;
+}
+function paletteHtml(): string {
+  if (!paletteOpen) return "";
+  const rows = borrow.paletteSearch(paletteItems(), paletteQuery)
+    .map((i, idx) => `<button class="palette-item" data-palette-idx="${idx}" type="button"><span>${escapeHtml(i.label)}</span><small>${escapeHtml(i.sub)}</small></button>`).join("");
+  return `<div class="palette-backdrop" id="palette-backdrop"><div class="palette-box" role="dialog" aria-label="命令面板">
+    <input id="palette-input" class="palette-input" placeholder="搜索账号 / 群聊 / 平台…" value="${escapeHtml(paletteQuery)}" autocomplete="off" />
+    <div class="palette-list">${rows || `<div class="palette-empty">没找到</div>`}</div>
+    <div class="palette-foot"><button id="perf-toggle-btn" type="button">性能模式：${borrow.perfModeOn() ? "开（关毛玻璃动画）" : "关"}，点此切换</button><span>Ctrl+K 打开 · Esc 关闭</span></div>
+  </div></div>`;
+}
+document.addEventListener("keydown", (ev) => {
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") {
+    ev.preventDefault(); paletteOpen = !paletteOpen; paletteQuery = ""; render();
+    document.querySelector<HTMLInputElement>("#palette-input")?.focus();
+  } else if (ev.key === "Escape" && paletteOpen) { paletteOpen = false; render(); }
+});
+document.addEventListener("input", (ev) => {
+  const t = ev.target as HTMLElement;
+  if (t.id === "palette-input") {
+    paletteQuery = (t as HTMLInputElement).value;
+    const list = document.querySelector(".palette-list");
+    if (list) list.innerHTML = borrow.paletteSearch(paletteItems(), paletteQuery)
+      .map((i, idx) => `<button class="palette-item" data-palette-idx="${idx}" type="button"><span>${escapeHtml(i.label)}</span><small>${escapeHtml(i.sub)}</small></button>`).join("") || `<div class="palette-empty">没找到</div>`;
+  }
+});
+document.addEventListener("click", async (ev) => {
+  const t = ev.target as HTMLElement;
+  if (t.id === "palette-backdrop") { paletteOpen = false; render(); return; }
+  if (t.id === "perf-toggle-btn") { borrow.setPerfMode(!borrow.perfModeOn()); render(); return; }
+  if (t.id === "group-doc-btn") { document.querySelector<HTMLInputElement>("#group-doc-file")?.click(); return; }
+  const itemBtn = t.closest<HTMLElement>("[data-palette-idx]");
+  if (itemBtn) {
+    const item = borrow.paletteSearch(paletteItems(), paletteQuery)[Number(itemBtn.dataset.paletteIdx)];
+    paletteOpen = false;
+    if (!item) { render(); return; }
+    if (item.kind === "group" && item.groupId) { viewMode = "groups"; await callCommand("select_group_chat", { groupId: item.groupId }); }
+    else if (item.kind === "account" && item.providerId && item.uuid) { viewMode = "provider"; await callCommand("switch_account", { providerId: item.providerId, uuid: item.uuid }); }
+    else if (item.kind === "provider" && item.providerId) { viewMode = "provider"; await callCommand("select_provider", { providerId: item.providerId }); }
+    render();
+  }
+});
+document.addEventListener("change", async (ev) => {
+  const t = ev.target as HTMLInputElement;
+  if (t.id !== "group-doc-file" || !t.files?.length) return;
+  const file = t.files[0];
+  const gid = snapshot?.activeGroupId;
+  if (!borrow.isSupportedDoc(file.name)) { groupComposerAlert = "只支持 txt/md/csv/json/html 文档提取"; render(); return; }
+  if (file.size > 2 * 1024 * 1024) { groupComposerAlert = "文档太大（超过2MB），换小一点的"; render(); return; }
+  const text = borrow.extractDocText(file.name, await file.text());
+  if (!text) { groupComposerAlert = "文档里没提取到文字"; render(); return; }
+  if (gid) {
+    const cur = document.querySelector<HTMLTextAreaElement>("#group-chat-input")?.value ?? groupDrafts[gid] ?? "";
+    groupDrafts[gid] = (cur ? cur + "\n" : "") + borrow.docContextBlock(file.name, text);
+    groupComposerAlert = `已提取文档「${file.name}」${text.length} 字进输入框，@成员发送即可带上下文`;
+  }
+  render();
+});
 
 void bootstrap();
