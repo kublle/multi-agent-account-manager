@@ -599,6 +599,35 @@ let groupComposerAlert = "";
 let groupAlertDismissedKey = "";
 const groupAlertKey = (t: string) => t.replace(/\d+/g, "#");
 const groupAlertVisible = () => !!groupComposerAlert && groupAlertKey(groupComposerAlert) !== groupAlertDismissedKey;
+// 顶部红框几秒自动退出（2026-12-20 爹爹定）：出现后 3 秒自动关闭，不用手动叉。
+// 同类提示刷新（等待秒数变化）不重置计时，否则每 5 秒刷新永远退不掉；
+// 自动退出后按同类记已关闭，等待提示不会顶回来，新失败/新消息照常显示；
+// 顺序锁进行中「跳过他」保留为独立小行，不随红框一起消失。
+const GROUP_ALERT_AUTO_DISMISS_MS = 3000;
+let groupAlertTimer: number | undefined;
+let groupAlertTimerKey = "";
+function scheduleGroupAlertAutoDismiss(): void {
+  if (!groupAlertVisible()) {
+    if (groupAlertTimer !== undefined) window.clearTimeout(groupAlertTimer);
+    groupAlertTimer = undefined;
+    groupAlertTimerKey = "";
+    return;
+  }
+  const key = groupAlertKey(groupComposerAlert);
+  if (groupAlertTimer !== undefined && groupAlertTimerKey === key) return;
+  if (groupAlertTimer !== undefined) window.clearTimeout(groupAlertTimer);
+  groupAlertTimerKey = key;
+  groupAlertTimer = window.setTimeout(() => {
+    groupAlertTimer = undefined;
+    groupAlertTimerKey = "";
+    if (groupComposerAlert && groupAlertKey(groupComposerAlert) === key) {
+      groupAlertDismissedKey = key;
+      groupComposerAlert = "";
+      render();
+      restoreScrollPosition();
+    }
+  }, GROUP_ALERT_AUTO_DISMISS_MS);
+}
 let paletteOpen = false;
 let paletteQuery = "";
 // 顺序锁：群聊派发全局串行队列 + 当前链进行标记（发送按钮/提示据此锁定）
@@ -1634,7 +1663,7 @@ async function waitForReplyMsg(
     if (waitLabel && Date.now() - lastTick >= 5_000) {
       lastTick = Date.now();
       const waited = Math.round((Date.now() - startedAt) / 1000);
-      groupComposerAlert = `顺序锁等待中：${waitLabel}，已等 ${waited} 秒，后面不会抢答；等太久可点「跳过他」手动继续`;
+      groupComposerAlert = `等 @${waitLabel} 回复中（${waited}秒）`;
       render(); restoreScrollPosition();
     }
     await sleepMs(700);
@@ -1663,7 +1692,7 @@ async function sendGroupOnceWithRetry(
     (m) => !baselineIds.has(m.id) && (m.role === "assistant" || m.content === content)
   );
   if (alreadyQueued) return true;
-  groupComposerAlert = "群聊派发失败，正在自动重试 1 次…";
+  groupComposerAlert = "发送失败，重试中…";
   render(); restoreScrollPosition();
   await sleepMs(1_200);
   return callCommand("send_group_message", args);
@@ -1679,7 +1708,7 @@ async function settleReplyWithAutoRetry(
   if (!statusOnly && !coord.shouldAutoRetryReply(msg.status, autoRetriedMsgIds.has(msg.id))) return msg;
   if (statusOnly && autoRetriedMsgIds.has(msg.id)) return msg;
   autoRetriedMsgIds.add(msg.id);
-  groupComposerAlert = statusOnly ? `@${name} 只抓到状态行没抓到正文，正在自动重试 1 次…` : `@${name} 回复失败，正在自动重试 1 次…`;
+  groupComposerAlert = statusOnly ? `@${name} 没回复，重试中…` : `@${name} 没回复，重试中…`;
   render(); restoreScrollPosition();
   const ok = await callCommand("retry_group_message", { groupId, msgId: msg.id });
   if (!ok) { if (msg.sender) borrow.markAccountCooldown(msg.sender.providerId, msg.sender.uuid); return msg; }
@@ -1696,11 +1725,11 @@ async function settleReplyWithAutoRetry(
 }
 
 function replyFailureReason(name: string, msg: GroupChatMessage | null, timedOut: boolean): string {
-  if (timedOut || !msg) return `@${name} 等待回复超时（${Math.round(GROUP_REPLY_WAIT_TIMEOUT_MS / 60_000)} 分钟未落定）`;
-  if (msg.status === "needs_auth") return `@${name} 待授权确认：${msg.error || "请切到该账号确认授权后重新 @"}`;
-  if (msg.status === "error") return `@${name} 回复失败（已自动重试 1 次仍未完成）：${msg.error || "平台没有返回正文"}`;
-  if (isStatusOnlyReply(msg)) return `@${name} 只抓到状态行、没抓到正文（已自动重试 1 次），请切到该账号看页面是否加载完再重新 @`;
-  return `@${name} 回复为空，没有正文`;
+  if (timedOut || !msg) return `@${name} 回复超时`;
+  if (msg.status === "needs_auth") return `@${name} 需授权，点开确认`;
+  if (msg.status === "error") return `@${name} 回复失败，点重试`;
+  if (isStatusOnlyReply(msg)) return `@${name} 没抓到回复，点重试`;
+  return `@${name} 回复为空`;
 }
 
 async function dispatchGroupSequentialInner(opts: {
@@ -1720,7 +1749,7 @@ async function dispatchGroupSequentialInner(opts: {
   const fail = (failedName: string | null, reason: string, remaining: AccountKey[]): GroupDispatchResult => {
     const rest = remaining.map((k) => `@${nameOf(k)}`).join("、");
     const full = rest
-      ? `${reason}。顺序锁已暂停，后面 ${rest} 未派发，不会抢答；处理好后重新 @ 继续。`
+      ? `${reason}，后面 ${rest} 先等着`
       : `${reason}。`;
     groupComposerAlert = full;
     if (failedName) coord.failPendingCalls(opts.groupId, failedName);
@@ -1733,10 +1762,10 @@ async function dispatchGroupSequentialInner(opts: {
     const baseline = new Set(groupMessages(opts.groupId).map((m) => m.id));
     for (const t of targets) dispatchedNames.push(nameOf(t));
     coord.recordCalls(opts.groupId, opts.fromName, dispatchedNames, opts.content);
-    groupComposerAlert = `顺序锁：${dispatchedNames.map((n) => `@${n}`).join(" → ")} 按顺序逐个回复，前一位回复后下一位才继续…`;
+    groupComposerAlert = `${dispatchedNames.map((n) => `@${n}`).join(" → ")} 依次回复中…`;
     render(); restoreScrollPosition();
     if (!(await sendGroupOnceWithRetry(opts.groupId, opts.content, targets, null, baseline))) {
-      return fail(dispatchedNames[0] ?? null, `派发失败（已自动重试 1 次）：${snapshot?.notice ?? "请重试"}`, []);
+      return fail(dispatchedNames[0] ?? null, "发送失败，请重试", []);
     }
     const timeoutMs = Math.min(20 * 60_000, Math.max(GROUP_REPLY_WAIT_TIMEOUT_MS, targets.length * 3 * 60_000));
     const deadline = Date.now() + timeoutMs;
@@ -1814,10 +1843,10 @@ async function dispatchGroupSequentialInner(opts: {
     dispatchedNames.push(step.label);
     if (step.key) {
       const r = coord.recordCalls(opts.groupId, opts.fromName, [step.label], opts.content, chainStartedAt);
-      if (r.rejected.length) groupComposerAlert = `等待环拦截：${r.rejected.join("、")}`;
+      if (r.rejected.length) groupComposerAlert = `已拦住循环等待：${r.rejected.join("、")}`;
     }
     if (steps.length >= 2) {
-      groupComposerAlert = `顺序锁：已派 @${step.label}（${i + 1}/${steps.length}），等他回复后才派下一位，后面不会抢答…`;
+      groupComposerAlert = `@${step.label} 回复中（${i + 1}/${steps.length}）…`;
       render(); restoreScrollPosition();
     }
     const sent = await sendGroupOnceWithRetry(
@@ -1827,7 +1856,7 @@ async function dispatchGroupSequentialInner(opts: {
       baseline
     );
     if (!sent) {
-      return fail(step.label, `@${step.label} 派发失败（已自动重试 1 次）：${snapshot?.notice ?? "请重试"}`, remaining);
+      return fail(step.label, `@${step.label} 发送失败，请重试`, remaining);
     }
     const pick = (msgs: GroupChatMessage[]) => msgs
       .filter((m) => m.role === "assistant" && !baseline.has(m.id) && !usedMsgIds.has(m.id)
@@ -1835,10 +1864,10 @@ async function dispatchGroupSequentialInner(opts: {
       .sort((a, b) => a.createdAtMs - b.createdAtMs)[0];
     sequentialSkipRequested = false;
     let msg = await waitForReplyMsg(opts.groupId, pick, GROUP_REPLY_WAIT_TIMEOUT_MS,
-      `在等 @${step.label} 回复（第 ${i + 1}/${steps.length} 位，后面还有 ${steps.length - i - 1} 位）`);
+      `${step.label}`);
     if (!msg && sequentialSkipRequested) {
       sequentialSkipRequested = false;
-      groupComposerAlert = `已手动跳过 @${step.label}，继续下一位（他迟到的回复会留在群里）`;
+      groupComposerAlert = `已跳过 @${step.label}`;
       render(); restoreScrollPosition();
       continue;
     }
@@ -1870,7 +1899,7 @@ function dispatchGroupSequential(opts: {
     try {
       return await dispatchGroupSequentialInner(opts);
     } catch (err) {
-      groupComposerAlert = `群聊派发异常：${String(err)}。顺序锁已暂停，后面未派发，不会抢答。`;
+      groupComposerAlert = "发送出错，请重试";
       return { ok: false, replies: [], dispatchedNames: [], failedName: null, reason: groupComposerAlert };
     } finally {
       sequentialDispatchActive = false;
@@ -3885,7 +3914,7 @@ function scheduleGoalAutoAdvance(state: ManagerSnapshot, group: GroupChatRecord)
     coord.advanceGoal(group.id, "accept");
     const next = coord.getGoal(group.id);
     if (!next || next.done) {
-      groupComposerAlert = "项目全部阶段完成，正在@对应对象整合汇报";
+      groupComposerAlert = "全部完成，整合汇报中";
       render();
       const reporter = targets[0];
       if (reporter) await dispatchGroupSequential({
@@ -3898,7 +3927,7 @@ function scheduleGoalAutoAdvance(state: ManagerSnapshot, group: GroupChatRecord)
       render(); restoreScrollPosition(); return;
     }
     const stage = next.stages[next.current];
-    groupComposerAlert = `已自动推进到第${next.current + 1}阶段「${stage.title}」，正在派发成员执行`;
+    groupComposerAlert = `第${next.current + 1}阶段「${stage.title}」执行中`;
     render();
     const dispatched = await dispatchGroupSequential({
       groupId: group.id,
@@ -3907,7 +3936,7 @@ function scheduleGoalAutoAdvance(state: ManagerSnapshot, group: GroupChatRecord)
       autoChannels: null,
       fromName: "我",
     });
-    if (!dispatched.ok && !groupComposerAlert) groupComposerAlert = "自动推进派发失败，请点协调里手动验收推进";
+    if (!dispatched.ok && !groupComposerAlert) groupComposerAlert = "推进失败，去协调里手动处理";
     render(); restoreScrollPosition();
   }, 900);
 }
@@ -4188,7 +4217,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
               msg.status === "needs_auth"
                 ? `
                   <div class="group-auth-card">
-                    <span>${escapeHtml(msg.error || "检测到安全授权弹窗，请切到该账号确认后重试")}</span>
+                    <span>需授权，点开确认</span>
                     <div class="group-error-ops">
                       <button class="mini-btn primary-text" data-retry-msg-id="${escapeHtml(msg.id)}" type="button">重试</button>
                       ${canSyncReply ? `<button class="mini-btn" data-sync-msg-id="${escapeHtml(msg.id)}" type="button" ${isSyncing ? "disabled" : ""}>${isSyncing ? "同步中…" : "同步回复"}</button>` : ""}
@@ -4199,7 +4228,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
                 : msg.status === "error"
                   ? `
                     <div class="group-error-box">
-                      <span>回复失败${autoRetriedMsgIds.has(msg.id) ? "（已自动重试 1 次仍未完成）" : ""}：${escapeHtml(msg.error || "平台没有返回正文，请点重试或前往该账号查看")}</span>
+                      <span>回复失败，点重试</span>
                       <div class="group-error-ops">
                         <button class="mini-btn primary-text" data-retry-msg-id="${escapeHtml(msg.id)}" type="button">重试</button>
                         ${canSyncReply ? `<button class="mini-btn" data-sync-msg-id="${escapeHtml(msg.id)}" type="button" ${isSyncing ? "disabled" : ""}>${isSyncing ? "同步中…" : "同步回复"}</button>` : ""}
@@ -4210,7 +4239,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
                 : msg.status === "done" && !msg.content.trim()
                   ? `
                     <div class="group-error-box">
-                      <span>回复为空，没有正文${autoRetriedMsgIds.has(msg.id) ? "（已自动重试 1 次仍未完成）" : ""}，请重新 @ 他或前往该账号查看</span>
+                      <span>回复为空，重新 @ 他</span>
                       <div class="group-error-ops">
                         ${canSyncReply ? `<button class="mini-btn" data-sync-msg-id="${escapeHtml(msg.id)}" type="button" ${isSyncing ? "disabled" : ""}>${isSyncing ? "同步中…" : "同步回复"}</button>` : ""}
                         ${senderKey ? `<button class="mini-btn" type="button" ${jumpAttrs}>${meta?.isExternal ? "检查配置" : "前往查看"}</button>` : ""}
@@ -4320,6 +4349,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
             </div>
           </div>
       </div>
+      ${groupAlertVisible() || sequentialDispatchActive ? `<div class="group-top-alert-wrap">${groupAlertVisible() ? `<div class="group-composer-alert group-top-alert" role="alert"><span>${escapeHtml(groupComposerAlert)}</span>${sequentialDispatchActive ? `<button id="group-sequential-skip" type="button" title="手动跳过当前等待的成员">跳过他</button>` : ""}<button id="group-composer-alert-close" type="button" title="关闭提示" aria-label="关闭提示">✕</button></div>` : `<div class="group-skip-row"><button id="group-sequential-skip" type="button" title="手动跳过当前等待的成员">跳过他</button></div>`}</div>` : ""}
       <div class="group-messages">${msgsHtml}</div>
       <div class="group-composer">
         <div class="group-workflow-bar">
@@ -4371,7 +4401,6 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
             ${qcF?`<span class="coord-qc">质检流程：${{qc:`@${escapeHtml(qcF.qc)} 质检中`,rework:`@${escapeHtml(qcF.completer)} 整改中（第${qcF.round}轮）`,passed:`已通过，@${escapeHtml(qcF.captain)} 队长汇报`,failed:"整改10轮不通过，已停下"}[qcF.stage]}</span>`:""}${qcHtml}${g?`<span class="coord-goal">项目：${escapeHtml(g.title)} · ${g.done?"已完成 ✅":`阶段${g.current+1}/${g.stages.length} ${escapeHtml(g.stages[g.current]?.title??"")}`}</span>`:""}${goalBtns}
             </div>${led.length?`<div class="coord-ledger">${led.map(e=>`<span>${escapeHtml(e.from)}→${escapeHtml(e.to)} ${{pending:"等待中",done:"已完成",pass:"已静默",failed:"已超时"}[e.status]}</span>`).join("")}</div>`:""}`; })()}
         </div></div>` : ""}
-        ${groupAlertVisible() ? `<div class="group-composer-alert" role="alert"><span>${escapeHtml(groupComposerAlert)}</span>${sequentialDispatchActive ? `<button id="group-sequential-skip" type="button" title="手动跳过当前等待的成员">跳过他</button>` : ""}<button id="group-composer-alert-close" type="button" title="关闭提示" aria-label="关闭提示">✕</button></div>` : sequentialDispatchActive ? `<div class="group-skip-row"><button id="group-sequential-skip" type="button" title="手动跳过当前等待的成员">跳过他</button></div>` : ""}
         <div class="group-input-wrap">
           <div id="group-mention-menu" class="group-mention-menu" hidden></div>
           <div class="group-input-row">
@@ -4614,6 +4643,7 @@ function render(): void {
 
   if (paletteOpen) root.insertAdjacentHTML("beforeend", paletteHtml());
   bindEvents(snapshot, provider);
+  scheduleGroupAlertAutoDismiss();
   if (accountInputSelection) {
     const input = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(
       `#${accountInputSelection.id}`
@@ -5202,18 +5232,18 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   const closeGroupAlert = (e: Event) => { e.preventDefault(); e.stopPropagation(); groupAlertDismissedKey = groupAlertKey(groupComposerAlert); groupComposerAlert=""; document.querySelector(".group-composer-alert")?.remove(); render(); };
   document.querySelector("#group-composer-alert-close")?.addEventListener("pointerdown", closeGroupAlert);
   document.querySelector("#group-composer-alert-close")?.addEventListener("click", closeGroupAlert);
-  document.querySelector("#group-sequential-skip")?.addEventListener("click",()=>{ sequentialSkipRequested = true; groupComposerAlert = "正在跳过当前成员，继续下一位…"; render(); });
+  document.querySelector("#group-sequential-skip")?.addEventListener("click",()=>{ sequentialSkipRequested = true; groupComposerAlert = "跳过中…"; render(); });
   document.querySelector("#coord-popup-backdrop")?.addEventListener("click",(e)=>{ if(e.target===e.currentTarget){ coordPopupOpen=false; render(); } });
   document.querySelector("#coord-open")?.addEventListener("click",()=>{ coordPopupOpen=true; closeAllDropdowns("coord"); render(); });
   const submitGroupMessage = async () => {
     const gid = state.activeGroupId;
-    if (!gid) { groupComposerAlert = "还没选中群聊，先选一个群再发送"; render(); return; }
-    if (groupSending || sequentialDispatchActive) { groupComposerAlert = "顺序锁进行中：正在等被 @ 的成员回复，他回复后下一位才派发，稍等再发新消息"; render(); restoreScrollPosition(); return; }
+    if (!gid) { groupComposerAlert = "先选群聊"; render(); return; }
+    if (groupSending || sequentialDispatchActive) { groupComposerAlert = "等回复中，稍后再发"; render(); restoreScrollPosition(); return; }
     const domVal = document.querySelector<HTMLTextAreaElement>("#group-chat-input")?.value ?? "";
     if (domVal) groupDrafts[gid] = domVal;
     const raw = (groupDrafts[gid] ?? "").trim();
     if (!raw) {
-      groupComposerAlert = "先输入内容，再点发送";
+      groupComposerAlert = "先输入内容";
       render(); restoreScrollPosition();
       document.querySelector<HTMLTextAreaElement>("#group-chat-input")?.focus();
       return;
@@ -5251,7 +5281,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       chosen.length === 0 &&
       chosenAutoChannels.length === 0;
     if (!inline.hasMention && chosen.length === 0 && chosenAutoChannels.length === 0 && !explicitAll) {
-      groupComposerAlert = "喊谁谁回：先 @点名（@所有人全体按顺序逐个响应），或点选成员/全体成员；没喊的不会回复";
+      groupComposerAlert = "先 @点名再发";
       if (!raw.startsWith("@")) groupDrafts[gid] = "@" + raw;
       render();
       restoreScrollPosition();
@@ -5289,7 +5319,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       });
       if (swapped.length) groupComposerAlert = swapped.join("；");
     }
-    if (!coord.budgetCheck(gid)) { groupComposerAlert = "触发太频繁，已防刷屏限流，稍等一分钟"; render(); return; }
+    if (!coord.budgetCheck(gid)) { groupComposerAlert = "发太快了，等一分钟"; render(); return; }
     // 台账由顺序派发层逐个记录（派到谁记谁），不在这里一次性全记。
     groupSending = true;
     forceGroupScrollBottom = true;
@@ -7722,11 +7752,11 @@ document.addEventListener("change", async (ev) => {
   t.value = ""; // 同一个文件下次还能再选
   const state = snapshot;
   const gid = state?.activeGroupId;
-  if (!gid || !state) { groupComposerAlert = "还没选中群聊，先选一个群再上传"; render(); return; }
-  if (groupSending || sequentialDispatchActive) { groupComposerAlert = "顺序锁进行中，还没发；等被 @ 的成员回复完再点上传"; render(); return; }
+  if (!gid || !state) { groupComposerAlert = "先选群聊"; render(); return; }
+  if (groupSending || sequentialDispatchActive) { groupComposerAlert = "等回复中，稍后再传"; render(); return; }
   const isImage = /^image\/(jpeg|png|webp|gif)$/.test(file.type) || /\.(jpe?g|png|webp|gif)$/i.test(file.name);
-  if (!isImage && !borrow.isSupportedDoc(file.name)) { groupComposerAlert = "只支持文档（txt/md/csv/json/html）和图片（jpg/png/webp/gif）"; render(); return; }
-  if (file.size > (isImage ? 10 : 2) * 1024 * 1024) { groupComposerAlert = isImage ? "图片太大（超过10MB），换小一点的" : "文档太大（超过2MB），换小一点的"; render(); return; }
+  if (!isImage && !borrow.isSupportedDoc(file.name)) { groupComposerAlert = "只支持文档和图片"; render(); return; }
+  if (file.size > (isImage ? 10 : 2) * 1024 * 1024) { groupComposerAlert = isImage ? "图片太大，换小点的" : "文档太大，换小点的"; render(); return; }
   // 上传完成直接发进对话并显示，发送时跟随消息一起输出给成员：
   // 沿用当前点名对象走正常发送派发（顺序锁/@谁谁回不变），
   // 输入框里已打的指令会跟上传内容一起发，不进输入框堆文字。
@@ -7741,7 +7771,7 @@ document.addEventListener("change", async (ev) => {
     || Boolean(groupAllSelected[gid])
     || (groupAutoChannels[gid] ?? []).length > 0;
   if (!hasRecipient) {
-    groupComposerAlert = "还没发：先 @点名要回复的成员，再点上传，选好就直接发进对话";
+    groupComposerAlert = "先 @点名再上传";
     render(); restoreScrollPosition();
     return;
   }
@@ -7764,15 +7794,15 @@ document.addEventListener("change", async (ev) => {
       img.onerror = () => { URL.revokeObjectURL(url); resolve(null); };
       img.src = url;
     });
-    if (!dataUrl || dataUrl.length > 600_000) { groupComposerAlert = "图片处理失败或压缩后仍太大，换一张小一点的"; render(); return; }
+    if (!dataUrl || dataUrl.length > 600_000) { groupComposerAlert = "图片太大，换小点的"; render(); return; }
     pendingGroupImageDataUrl = dataUrl;
     groupDrafts[gid] = (cur ? cur + "\n" : "") + `【图片：${file.name}】请结合上面图片回复`;
-    groupComposerAlert = `图片「${file.name}」已直接发进对话，跟随消息输出给成员`;
+    groupComposerAlert = "图片已发送";
   } else {
     const text = borrow.extractDocText(file.name, await file.text());
-    if (!text) { groupComposerAlert = "文档里没提取到文字"; render(); return; }
+    if (!text) { groupComposerAlert = "文档没文字"; render(); return; }
     groupDrafts[gid] = (cur ? cur + "\n" : "") + borrow.docContextBlock(file.name, text);
-    groupComposerAlert = `文档「${file.name}」${text.length} 字已直接发进对话`;
+    groupComposerAlert = "文档已发送";
   }
   forceGroupScrollBottom = true;
   render(); restoreScrollPosition();
