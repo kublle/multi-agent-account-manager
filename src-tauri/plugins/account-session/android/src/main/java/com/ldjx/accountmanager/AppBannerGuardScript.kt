@@ -3,11 +3,21 @@ package com.ldjx.accountmanager
 /**
  * 隐藏网页的 app 推广横幅（如 Grok「在 Grok 应用程序中查看 / 打开 Grok」），
  * 并拦截 intent://、market:// 等跳出到外部应用的链接，避免丢登录隔离。
- * 安卓前台账号页、认证弹窗、后台群聊 WebView 池统一注入；桌面端有同款
- * Rust 常量 APP_BANNER_GUARD_INIT_JS（session_manager.rs），规则保持一致。
+ * 后台群聊 WebView 池与桌面端（session_manager.rs 同款常量）一律严格拦截；
+ * 只有安卓前台账号页/认证弹窗传 allowWeChatAuth=true，单独放行微信授权
+ * 跳转（weixin://，或明确指向 com.tencent.mm / scheme=weixin 的 intent://，
+ * 如 WorkBuddy「打开微信」拉起小程序授权），其余外部协议照常拦截。
+ * 真正拉起微信由 AccountWebActivity.shouldOverrideUrlLoading 校验包名后执行，
+ * 这里放行只是不让 JS 层先把点击吞掉。
  */
 object AppBannerGuardScript {
-    const val SCRIPT: String = """
+    fun script(allowWeChatAuth: Boolean): String =
+        TEMPLATE.replace("__MAAM_ALLOW_WECHAT_AUTH__", if (allowWeChatAuth) "true" else "false")
+
+    /** 默认严格版（后台群聊池用）：微信跳转也拦截，不自动跳出。 */
+    val SCRIPT: String = script(allowWeChatAuth = false)
+
+    private const val TEMPLATE: String = """
 (() => {
   try {
     if (window.__maamBannerGuard) { if (window.__maamHideAppBanners) window.__maamHideAppBanners(); return; }
@@ -55,18 +65,29 @@ object AppBannerGuardScript {
       } catch (_) {}
     };
     window.__maamHideAppBanners = () => { injectCss(); hideByText(); };
+    const ALLOW_WECHAT_AUTH = __MAAM_ALLOW_WECHAT_AUTH__;
     const BAD_SCHEME_RE = /^(?:intent|market|android-app|itms-apps|itms|fb|twitter|tg|whatsapp|weixin|alipays?):/i;
+    const isWeChatAuthUrl = (url) => {
+      const s = String(url || '').trim();
+      if (/^weixin:/i.test(s)) return true;
+      if (!/^intent:/i.test(s)) return false;
+      return /(?:^|;)package=com\.tencent\.mm(?:;|$)/i.test(s) ||
+        /(?:^|;)scheme=weixin(?:;|$)/i.test(s);
+    };
+    const isBadScheme = (url) =>
+      BAD_SCHEME_RE.test(String(url || '').trim()) &&
+      !(ALLOW_WECHAT_AUTH && isWeChatAuthUrl(url));
     document.addEventListener('click', (e) => {
       try {
         const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
-        if (a && BAD_SCHEME_RE.test(a.getAttribute('href') || '')) {
+        if (a && isBadScheme(a.getAttribute('href') || '')) {
           e.preventDefault(); e.stopPropagation();
         }
       } catch (_) {}
     }, true);
     const origOpen = window.open;
     window.open = function (url) {
-      try { if (url && BAD_SCHEME_RE.test(String(url))) return null; } catch (_) {}
+      try { if (url && isBadScheme(String(url))) return null; } catch (_) {}
       return origOpen.apply(window, arguments);
     };
     const start = () => {

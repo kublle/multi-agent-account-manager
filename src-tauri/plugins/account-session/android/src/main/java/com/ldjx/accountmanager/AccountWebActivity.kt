@@ -43,6 +43,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -89,6 +90,7 @@ class AccountWebActivity : AppCompatActivity() {
     private var closingFromManager: Boolean = false
     private var capturedIdentityHint: String? = null
     private var pendingFilePathCallback: ValueCallback<Array<Uri>>? = null
+    private var lastWeChatLaunchAtMs: Long = 0L
     private val uiHandler = Handler(Looper.getMainLooper())
     private var identityProbeRunnable: Runnable? = null
     private var probeAwaitingConfirm: Boolean = false
@@ -148,6 +150,8 @@ class AccountWebActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val WECHAT_PACKAGE = "com.tencent.mm"
+        private const val WECHAT_LAUNCH_COOLDOWN_MS = 2_500L
         private const val QUOTA_HOOK_INIT_SCRIPT = """
             (() => {
               try {
@@ -1428,7 +1432,7 @@ class AccountWebActivity : AppCompatActivity() {
                 spec.timezoneInitScript?.takeIf { it.isNotBlank() }?.let { tzScript ->
                     view.evaluateJavascript(tzScript, null)
                 }
-                runCatching { view.evaluateJavascript(AppBannerGuardScript.SCRIPT, null) }
+                runCatching { view.evaluateJavascript(AppBannerGuardScript.script(allowWeChatAuth = true), null) }
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -1450,6 +1454,12 @@ class AccountWebActivity : AppCompatActivity() {
                 request: WebResourceRequest,
             ): Boolean {
                 val scheme = request.url?.scheme?.lowercase() ?: ""
+                // 微信授权跳转（WorkBuddy「打开微信」等）：校验包名后拉起微信，
+                // 不再静默拦截；非微信 intent 仍在下面统一拦掉。
+                if (scheme == "weixin" || scheme == "intent") {
+                    if (ownsMainView(view, spec)) tryLaunchWeChatAuth(request.url)
+                    return true
+                }
                 if (scheme !in setOf("http", "https", "about", "blob", "data")) {
                     return true
                 }
@@ -1493,7 +1503,7 @@ class AccountWebActivity : AppCompatActivity() {
                 // 前台登录落盘：每页加载完立刻 flush，登录跳转后进程被杀也不丢 cookie。
                 flushProfileCookies(view)
                 restoreCompatLocalStorage(view, spec, url)
-                runCatching { view.evaluateJavascript(AppBannerGuardScript.SCRIPT, null) }
+                runCatching { view.evaluateJavascript(AppBannerGuardScript.script(allowWeChatAuth = true), null) }
                 val runnable = identityProbeRunnable
                 if (runnable != null && mainInputEnabled &&
                     lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
@@ -1604,6 +1614,61 @@ class AccountWebActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * 前台账号页/认证弹窗专用：放行微信授权跳转（如 WorkBuddy「打开微信」
+     * 拉起小程序授权）。只认 weixin://，或明确指向微信包名/scheme 的
+     * intent://；拉起前强制 setPackage(com.tencent.mm) 并清掉 component/
+     * selector，网页塞的 intent 不能借道跳去别的应用。其他外部协议返回
+     * false，仍由调用方拦截。后台群聊池不走这里，继续全拦防误跳。
+     * 返回 true 表示已处理（已拉起/冷却中/失败已提示），WebView 不要再加载。
+     */
+    private fun tryLaunchWeChatAuth(uri: Uri?): Boolean {
+        val scheme = uri?.scheme?.lowercase() ?: return false
+        if (scheme != "weixin" && scheme != "intent") return false
+        val launchIntent: Intent = if (scheme == "weixin") {
+            Intent(Intent.ACTION_VIEW, uri).setPackage(WECHAT_PACKAGE)
+        } else {
+            val parsed = runCatching {
+                Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
+            }.getOrNull() ?: return true.also { showWeChatLaunchFailed() }
+            val targetsWeChat = parsed.`package` == WECHAT_PACKAGE ||
+                parsed.scheme?.lowercase() == "weixin" ||
+                parsed.data?.scheme?.lowercase() == "weixin"
+            if (!targetsWeChat) return false
+            parsed.apply {
+                setPackage(WECHAT_PACKAGE)
+                component = null
+                selector = null
+                if (action.isNullOrBlank()) action = Intent.ACTION_VIEW
+                addCategory(Intent.CATEGORY_BROWSABLE)
+            }
+        }
+        // 授权页常自动重试拉起/隐藏 iframe 反复触发，冷却内不重复弹微信；
+        // 用户从微信返回后手动再点「打开微信」间隔通常超过冷却，不受影响。
+        val now = System.currentTimeMillis()
+        if (now - lastWeChatLaunchAtMs < WECHAT_LAUNCH_COOLDOWN_MS) return true
+        lastWeChatLaunchAtMs = now
+        return try {
+            startActivity(launchIntent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            showWeChatLaunchFailed()
+            true
+        } catch (_: SecurityException) {
+            showWeChatLaunchFailed()
+            true
+        } catch (_: Throwable) {
+            showWeChatLaunchFailed()
+            true
+        }
+    }
+
+    private fun showWeChatLaunchFailed() {
+        runCatching {
+            Toast.makeText(this, "没能打开微信，请确认已安装微信后重试", Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun ownsMainView(view: WebView, spec: AndroidAccountSessionSpec) =
         view === mainWebView && currentSpec === spec &&
             AccountSessionCoordinator.isCurrent(spec.switchSeq, spec.viewInstanceId)
@@ -1645,6 +1710,14 @@ class AccountWebActivity : AppCompatActivity() {
                 request: WebResourceRequest,
             ): Boolean {
                 val scheme = request.url?.scheme?.lowercase() ?: ""
+                if (scheme == "weixin" || scheme == "intent") {
+                    if (view === popupWebView &&
+                        AccountSessionCoordinator.isCurrent(spec.switchSeq, spec.viewInstanceId)
+                    ) {
+                        tryLaunchWeChatAuth(request.url)
+                    }
+                    return true
+                }
                 if (scheme !in setOf("http", "https", "about", "blob", "data")) {
                     return true
                 }
@@ -1665,7 +1738,7 @@ class AccountWebActivity : AppCompatActivity() {
                 spec.timezoneInitScript?.takeIf { it.isNotBlank() }?.let { tzScript ->
                     view.evaluateJavascript(tzScript, null)
                 }
-                runCatching { view.evaluateJavascript(AppBannerGuardScript.SCRIPT, null) }
+                runCatching { view.evaluateJavascript(AppBannerGuardScript.script(allowWeChatAuth = true), null) }
             }
 
             override fun onPageCommitVisible(view: WebView, url: String) {
@@ -1695,7 +1768,7 @@ class AccountWebActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView, url: String?) {
                 if (view !== popupWebView) return
                 flushProfileCookies(view)
-                runCatching { view.evaluateJavascript(AppBannerGuardScript.SCRIPT, null) }
+                runCatching { view.evaluateJavascript(AppBannerGuardScript.script(allowWeChatAuth = true), null) }
             }
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
