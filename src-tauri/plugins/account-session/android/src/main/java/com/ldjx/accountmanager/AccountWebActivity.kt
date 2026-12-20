@@ -1073,7 +1073,9 @@ class AccountWebActivity : AppCompatActivity() {
         if (flag in compatRestoredOrigins) return
         val stored = CompatCookieVault.localStorageFor(this, spec.uuid, origin) ?: return
         compatRestoredOrigins.add(flag)
+        // 先清再恢复：只合并会留下上一个账号的 localStorage 键，串号。
         val script = "(function(){try{var o=$stored;var changed=false;" +
+            "for(var i=localStorage.length-1;i>=0;i--){var kk=localStorage.key(i);if(!(kk in o)){localStorage.removeItem(kk);changed=true;}}" +
             "for(var k in o){if(localStorage.getItem(k)!==o[k]){localStorage.setItem(k,o[k]);changed=true;}}" +
             "return changed?'1':'0';}catch(e){return '0';}})()"
         view.evaluateJavascript(script) { raw ->

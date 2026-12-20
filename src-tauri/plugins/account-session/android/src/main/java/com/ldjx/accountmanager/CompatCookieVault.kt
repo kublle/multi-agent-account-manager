@@ -35,6 +35,11 @@ object CompatCookieVault {
     fun isCompatMode(): Boolean =
         !WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
 
+    /** 当前共享 Cookie jar 里生效的是哪个账号（鸿蒙串号防护判断用）。 */
+    fun activeUuid(context: Context, providerId: String): String? =
+        if (!isCompatMode()) null
+        else runCatching { prefs(context).getString(ACTIVE_PREFIX + providerId, null) }.getOrNull()
+
     @Synchronized
     fun activate(
         context: Context,
@@ -141,8 +146,19 @@ object CompatCookieVault {
         val record = loadRecord(context, uuid)
         val cookies = record.optJSONObject("cookies") ?: JSONObject()
         for (host in hosts) {
-            val value = runCatching { cm.getCookie("https://$host/") }.getOrNull()
-            if (!value.isNullOrBlank()) cookies.put(host, value)
+            // https 与 http 两边都取并合并：部分国内平台登录 Cookie 挂在
+            // http 域或混合内容下，只取 https 会丢登录态。
+            val merged = linkedMapOf<String, String>()
+            for (scheme in listOf("https", "http")) {
+                val value = runCatching { cm.getCookie("$scheme://$host/") }.getOrNull()
+                if (value.isNullOrBlank()) continue
+                for (pair in value.split(';')) {
+                    val kv = pair.trim()
+                    val name = kv.substringBefore('=').trim()
+                    if (name.isNotEmpty() && kv.contains('=')) merged[name] = kv
+                }
+            }
+            if (merged.isNotEmpty()) cookies.put(host, merged.values.joinToString("; "))
         }
         record.put("cookies", cookies)
         storeRecord(context, uuid, record)
@@ -157,8 +173,12 @@ object CompatCookieVault {
                 if (name.isEmpty()) continue
                 // 覆盖 host-only 与父域名两种作用域。
                 cm.setCookie("https://$host/", "$name=; Max-Age=0; Path=/")
+                cm.setCookie("https://$host/", "$name=; Max-Age=0; Path=/; Secure")
                 cm.setCookie("https://$host/", "$name=; Max-Age=0; Path=/; Domain=$host")
                 cm.setCookie("https://$host/", "$name=; Max-Age=0; Path=/; Domain=.$host")
+                cm.setCookie("https://$host/", "$name=; Max-Age=0; Path=/; Domain=.$host; Secure")
+                cm.setCookie("http://$host/", "$name=; Max-Age=0; Path=/")
+                cm.setCookie("http://$host/", "$name=; Max-Age=0; Path=/; Domain=.$host")
             }
         }
         cm.flush()
@@ -174,7 +194,9 @@ object CompatCookieVault {
             for (pair in value.split(';')) {
                 val kv = pair.trim()
                 if (kv.contains('=')) {
-                    cm.setCookie("https://$host/", "$kv; Path=/; Domain=.$host")
+                    // 带 Secure 恢复：原登录 Cookie 多为 Secure，不带会被
+                    // WebView 降级/拒绝，表现为切回账号要重新登录。
+                    cm.setCookie("https://$host/", "$kv; Path=/; Domain=.$host; Secure")
                 }
             }
         }

@@ -72,6 +72,9 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
         fun inFlight(): Boolean =
             SystemClock.elapsedRealtime() < inFlightUntilMs
         @Volatile var pendingRelease: Boolean = false
+        // 鸿蒙兼容：保险库切换后该页页面状态已与共享 Cookie jar 不一致，
+        // 下次使用必须整页重载，不能复用旧账号页面状态。
+        @Volatile var compatNeedsReload: Boolean = false
         @Volatile var activeEvalLatch: java.util.concurrent.CountDownLatch? = null
         @Volatile var idleRunnable: Runnable? = null
         val destroyed = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -93,6 +96,17 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
         val keys = pool.keys.filter { it.endsWith(":$uuid") }
         for (k in keys) {
             pool.remove(k)?.let { releaseEntry(it) }
+        }
+    }
+
+    /** 鸿蒙兼容：前台打开账号前清掉同平台后台页，防共享 jar 切换后旧页串号。 */
+    fun releaseProvider(providerId: String) {
+        if (!CompatCookieVault.isCompatMode()) return
+        for ((k, e) in pool.entries.toList()) {
+            if (e.providerId == providerId && pool.remove(k, e)) {
+                CrashLog.log("GroupWebViewPool compat releaseProvider $k")
+                mainHandler.post { destroyEntry(e) }
+            }
         }
     }
 
@@ -278,6 +292,21 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                 if (!compatHeld) {
                     callback(null, null, "兼容模式下群聊串行处理中，请稍后重试")
                     return@execute
+                }
+                val prevActive = CompatCookieVault.activeUuid(activity, providerId)
+                if (prevActive != null && prevActive != uuid) {
+                    // 同平台其他账号的后台页必须先销毁：共享 Cookie jar
+                    // 一切换，旧页的定时器/fetch 会带着新账号 Cookie
+                    // 继续跑，是鸿蒙串号/掉登录的主因。
+                    for ((k0, e0) in pool.entries.toList()) {
+                        if (e0.providerId == providerId && k0 != key(providerId, uuid)) {
+                            if (pool.remove(k0, e0)) {
+                                CrashLog.log("GroupWebViewPool compat purge $k0")
+                                mainHandler.post { destroyEntry(e0) }
+                            }
+                        }
+                    }
+                    pool[key(providerId, uuid)]?.compatNeedsReload = true
                 }
                 runOnMainSync {
                     CompatCookieVault.activate(activity, providerId, uuid, entryUrl, allowedHosts)
@@ -659,6 +688,19 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
     ): String? {
         // deadline 用传入 timeout，不放大，否则短超时调用会被拖满像卡死。
         val deadline = SystemClock.elapsedRealtime() + timeoutMs.coerceAtLeast(0L)
+        if (entry.compatNeedsReload) {
+            entry.compatNeedsReload = false
+            entry.pageReady = false
+            entry.loading = true
+            entry.loadStartedAtMs = SystemClock.elapsedRealtime()
+            CrashLog.log("GroupWebView compat reload provider=${entry.providerId} url=$entryUrl")
+            runOnMainSync {
+                runCatching { entry.view.onResume() }
+                attach(activity, entry.view)
+                runCatching { entry.view.stopLoading() }
+                runCatching { entry.view.loadUrl(entryUrl) }
+            }
+        }
         var loadAttemptAt = 0L
         var loadAttempts = 0
         var finishedAt = 0L

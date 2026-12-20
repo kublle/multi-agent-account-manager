@@ -65,6 +65,12 @@ internal object RecentAccountPages : ComponentCallbacks2 {
     }
 
     fun take(context: Context, spec: AndroidAccountSessionSpec): WebView? {
+        // 鸿蒙兼容模式共享 Cookie jar：驻留页的页面状态属于旧账号，
+        // 保险库切到新账号后复用会串号/掉登录，兼容模式不驻留复用。
+        if (CompatCookieVault.isCompatMode()) {
+            trim(0)
+            return null
+        }
         if (!canRetain(context)) {
             trim(0)
             return null
@@ -81,6 +87,11 @@ internal object RecentAccountPages : ComponentCallbacks2 {
     }
 
     fun park(view: WebView, spec: AndroidAccountSessionSpec) {
+        if (CompatCookieVault.isCompatMode()) {
+            trim(0)
+            view.destroy()
+            return
+        }
         if (!canRetain(view.context)) {
             trim(0)
             view.destroy()

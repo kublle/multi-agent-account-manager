@@ -265,7 +265,8 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                         autoApprove = args.autoApprove,
                     )
 
-                    // 鸿蒙兼容模式：打开账号前切换 Cookie 保险库到该账号。
+                    // 鸿蒙兼容模式：打开账号前先清同平台后台页，再切换保险库。
+                    GroupWebViewPool.releaseProvider(spec.providerId)
                     CompatCookieVault.activate(
                         activity, spec.providerId, spec.uuid, spec.entryUrl, spec.allowedHosts,
                     )
