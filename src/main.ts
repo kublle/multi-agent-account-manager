@@ -595,6 +595,10 @@ let forceGroupScrollBottom = false;
 let groupSending = false;
 let pendingGroupImageDataUrl: string | null = null; // 上传图片随下一条发送跟随消息输出
 let groupComposerAlert = "";
+// 红框叉掉后同类提示（等待秒数变化等）不再顶回来：按去数字归一化记已关闭类，
+let groupAlertDismissedKey = "";
+const groupAlertKey = (t: string) => t.replace(/\d+/g, "#");
+const groupAlertVisible = () => !!groupComposerAlert && groupAlertKey(groupComposerAlert) !== groupAlertDismissedKey;
 let paletteOpen = false;
 let paletteQuery = "";
 // 顺序锁：群聊派发全局串行队列 + 当前链进行标记（发送按钮/提示据此锁定）
@@ -4367,7 +4371,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
             ${qcF?`<span class="coord-qc">质检流程：${{qc:`@${escapeHtml(qcF.qc)} 质检中`,rework:`@${escapeHtml(qcF.completer)} 整改中（第${qcF.round}轮）`,passed:`已通过，@${escapeHtml(qcF.captain)} 队长汇报`,failed:"整改10轮不通过，已停下"}[qcF.stage]}</span>`:""}${qcHtml}${g?`<span class="coord-goal">项目：${escapeHtml(g.title)} · ${g.done?"已完成 ✅":`阶段${g.current+1}/${g.stages.length} ${escapeHtml(g.stages[g.current]?.title??"")}`}</span>`:""}${goalBtns}
             </div>${led.length?`<div class="coord-ledger">${led.map(e=>`<span>${escapeHtml(e.from)}→${escapeHtml(e.to)} ${{pending:"等待中",done:"已完成",pass:"已静默",failed:"已超时"}[e.status]}</span>`).join("")}</div>`:""}`; })()}
         </div></div>` : ""}
-        ${groupComposerAlert ? `<div class="group-composer-alert" role="alert"><span>${escapeHtml(groupComposerAlert)}</span>${sequentialDispatchActive ? `<button id="group-sequential-skip" type="button" title="手动跳过当前等待的成员">跳过他</button>` : ""}<button id="group-composer-alert-close" type="button" title="关闭提示" aria-label="关闭提示">✕</button></div>` : ""}
+        ${groupAlertVisible() ? `<div class="group-composer-alert" role="alert"><span>${escapeHtml(groupComposerAlert)}</span>${sequentialDispatchActive ? `<button id="group-sequential-skip" type="button" title="手动跳过当前等待的成员">跳过他</button>` : ""}<button id="group-composer-alert-close" type="button" title="关闭提示" aria-label="关闭提示">✕</button></div>` : sequentialDispatchActive ? `<div class="group-skip-row"><button id="group-sequential-skip" type="button" title="手动跳过当前等待的成员">跳过他</button></div>` : ""}
         <div class="group-input-wrap">
           <div id="group-mention-menu" class="group-mention-menu" hidden></div>
           <div class="group-input-row">
@@ -5195,7 +5199,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelector("#coord-qc")?.addEventListener("click",()=>{ const g=state.groupChats.find((x)=>x.id===state.activeGroupId); if(!g) return; let li=-1; for(let i=g.messages.length-1;i>=0;i--) if(g.messages[i].role==="user"){li=i;break;} const round=g.messages.slice(li+1).filter((m)=>m.role==="assistant"); qcReportByGroup[g.id]=coord.qcRound(round.map((m)=>({sender:resolveGroupMessageSenderName(state,m),content:m.content,status:m.status}))); render(); });
   document.querySelector("#coord-qc-rework")?.addEventListener("click",async()=>{ const g=state.groupChats.find((x)=>x.id===state.activeGroupId); if(!g) return; const r=qcReportByGroup[g.id]; if(!r) return; let li=-1; for(let i=g.messages.length-1;i>=0;i--) if(g.messages[i].role==="user"){li=i;break;} const targets=(li>=0&&g.messages[li].targets.length?g.messages[li].targets:g.members); coordPopupOpen=false; await dispatchGroupSequential({groupId:g.id,content:`${targets.map((x)=>`@${resolveMemberMeta(state,x).alias}`).join(" ")} ${coord.qcFixPrompt(r)}`,targets,autoChannels:null,fromName:workflowModeName(state,g.id)}); render(); });
   document.querySelector("#coord-close")?.addEventListener("click",()=>{ coordPopupOpen=false; render(); });
-  document.querySelector("#group-composer-alert-close")?.addEventListener("click",()=>{ groupComposerAlert=""; render(); });
+  const closeGroupAlert = (e: Event) => { e.preventDefault(); e.stopPropagation(); groupAlertDismissedKey = groupAlertKey(groupComposerAlert); groupComposerAlert=""; document.querySelector(".group-composer-alert")?.remove(); render(); };
+  document.querySelector("#group-composer-alert-close")?.addEventListener("pointerdown", closeGroupAlert);
+  document.querySelector("#group-composer-alert-close")?.addEventListener("click", closeGroupAlert);
   document.querySelector("#group-sequential-skip")?.addEventListener("click",()=>{ sequentialSkipRequested = true; groupComposerAlert = "正在跳过当前成员，继续下一位…"; render(); });
   document.querySelector("#coord-popup-backdrop")?.addEventListener("click",(e)=>{ if(e.target===e.currentTarget){ coordPopupOpen=false; render(); } });
   document.querySelector("#coord-open")?.addEventListener("click",()=>{ coordPopupOpen=true; closeAllDropdowns("coord"); render(); });
@@ -5212,7 +5218,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       document.querySelector<HTMLTextAreaElement>("#group-chat-input")?.focus();
       return;
     }
-    groupComposerAlert = "";
+    groupComposerAlert = ""; groupAlertDismissedKey = "";
     const group = state.groupChats.find((g) => g.id === gid);
     const chosen = (groupTargets[gid] ?? []).filter((t) =>
       group?.members.some((m) => sameAccountKey(m, t))

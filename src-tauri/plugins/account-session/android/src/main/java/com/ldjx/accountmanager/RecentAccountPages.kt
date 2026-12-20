@@ -46,6 +46,13 @@ internal object RecentAccountPages : ComponentCallbacks2 {
         }
     }
 
+    /** 鸿蒙刚脱离窗口立刻 destroy 易 native 闪退：停加载+延后销毁。 */
+    private fun safeDestroy(view: WebView) {
+        runCatching { view.stopLoading() }
+        runCatching { (view.parent as? android.view.ViewGroup)?.removeView(view) }
+        handler.postDelayed({ runCatching { view.destroy() } }, 350L)
+    }
+
     private fun canRetain(context: Context): Boolean {
         val app = context.applicationContext
         val manager = memoryManager ?: app.getSystemService(ActivityManager::class.java).also {
@@ -80,7 +87,7 @@ internal object RecentAccountPages : ComponentCallbacks2 {
         trim(MAX_ACCOUNT_PAGES - 1)
         if (view == null) return null
         if (spec.isColdStart || !isReusable(view, spec)) {
-            view.destroy()
+            safeDestroy(view)
             return null
         }
         return view
@@ -89,16 +96,16 @@ internal object RecentAccountPages : ComponentCallbacks2 {
     fun park(view: WebView, spec: AndroidAccountSessionSpec) {
         if (CompatCookieVault.isCompatMode()) {
             trim(0)
-            view.destroy()
+            safeDestroy(view)
             return
         }
         if (!canRetain(view.context)) {
             trim(0)
-            view.destroy()
+            safeDestroy(view)
             return
         }
         if (!isReusable(view, spec)) {
-            view.destroy()
+            safeDestroy(view)
             return
         }
         view.webViewClient = parkedClient
@@ -109,7 +116,7 @@ internal object RecentAccountPages : ComponentCallbacks2 {
         val context = view.context as MutableContextWrapper
         context.baseContext = context.applicationContext
         val key = spec.providerId to spec.uuid
-        pages.remove(key)?.view?.destroy()
+        pages.remove(key)?.view?.let { safeDestroy(it) }
         pages[key] = Entry(view, SystemClock.elapsedRealtime() + IDLE_TIMEOUT_MS)
         trim(MAX_ACCOUNT_PAGES)
     }
@@ -119,17 +126,17 @@ internal object RecentAccountPages : ComponentCallbacks2 {
         handler.removeCallbacks(expire)
         val views = pages.values.map { it.view }
         pages.clear()
-        views.forEach { runCatching { it.destroy() } }
+        views.forEach { safeDestroy(it) }
     }
 
     fun discardProfile(uuid: String) {
-        pages.keys.filter { it.second == uuid }.forEach { pages.remove(it)?.view?.destroy() }
+        pages.keys.filter { it.second == uuid }.forEach { pages.remove(it)?.view?.let { v -> safeDestroy(v) } }
     }
 
     private fun discardView(view: WebView) {
         val key = pages.entries.firstOrNull { it.value.view === view }?.key ?: return
         pages.remove(key)
-        view.destroy()
+        safeDestroy(view)
     }
 
     private fun trim(limit: Int) {
@@ -142,7 +149,7 @@ internal object RecentAccountPages : ComponentCallbacks2 {
                 return
             }
             pages.remove(first.key)
-            first.value.view.destroy()
+            safeDestroy(first.value.view)
         }
     }
 

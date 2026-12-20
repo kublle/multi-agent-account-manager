@@ -4531,7 +4531,10 @@ body,
 
 .group-composer-alert{display:flex;align-items:flex-start;gap:8px;background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;border-radius:10px;padding:7px 10px;font-size:12px;line-height:1.4}
 .group-composer-alert span{flex:1;min-width:0}
-#group-composer-alert-close{flex:none;border:0;background:transparent;color:#b91c1c;font-size:14px;line-height:1;padding:2px 4px;cursor:pointer}
+#group-composer-alert-close{flex:none;border:0;background:transparent;color:#b91c1c;font-size:18px;line-height:1;min-width:44px;min-height:44px;margin:-8px -6px -8px 0;padding:10px;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent;position:relative;z-index:6}
+.group-composer-alert{align-items:center}
+#group-sequential-skip{min-height:40px;padding:6px 12px;touch-action:manipulation}
+.group-skip-row{display:flex;justify-content:flex-end}
 .mobile-shell .group-send-btn{min-height:44px;min-width:64px;position:relative;z-index:5;touch-action:manipulation}
 
 .mobile-provider-picker{position:relative}

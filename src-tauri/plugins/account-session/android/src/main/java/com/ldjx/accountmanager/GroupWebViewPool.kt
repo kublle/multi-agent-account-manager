@@ -146,11 +146,17 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
         runCatching {
             // 销毁前先 flush 登录态落盘，再停加载/销毁。
             flushCookies(entry.view)
-            val parent = entry.view.parent as? ViewGroup
-            parent?.removeView(entry.view)
+            val view = entry.view
+            val parent = view.parent as? ViewGroup
+            parent?.removeView(view)
             (parent?.parent as? ViewGroup)?.removeView(parent)
-            entry.view.stopLoading()
-            entry.view.destroy()
+            view.stopLoading()
+            runCatching { view.loadUrl("about:blank") }
+            runCatching { view.clearHistory() }
+            runCatching { view.removeAllViews() }
+            // 鸿蒙 WebView 刚脱离窗口立刻 destroy 易 native 闪退：延后一帧再销毁，
+            // 期间 view 已脱离界面、不再渲染，安全且不影响登录态（已 flush）。
+            mainHandler.postDelayed({ runCatching { view.destroy() } }, 350L)
         }
     }
 
@@ -198,7 +204,9 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
         CrashLog.log("GroupWebViewPool trimMemory level=$level pool=${pool.size}")
         val now = SystemClock.elapsedRealtime()
         for ((k, entry) in pool.entries.toList()) {
-            val idle = !entry.busy && !entry.inFlight() && now - entry.lastUsedMs > 10_000L
+            // 鸿蒙内存吃紧时不等 10 秒，空闲后台页立即释放保主进程（在途页仍保护）。
+            val idleMs = if (CompatCookieVault.isCompatMode()) 0L else 10_000L
+            val idle = !entry.busy && !entry.inFlight() && now - entry.lastUsedMs > idleMs
             if (idle && pool.remove(k, entry)) {
                 mainHandler.post { destroyEntry(entry) }
             }
@@ -211,7 +219,10 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
         for ((k, entry) in sorted) {
             // 在途页绝不淘汰，哪怕池暂时超上限：拆掉等回复的页等于丢任务。
             if (k == keepKey || entry.busy || entry.inFlight()) continue
-            if (pool.size <= MAX_POOL && now - entry.lastUsedMs < IDLE_TIMEOUT_MS) break
+            // 鸿蒙兼容模式后台池只留 1 页：多全屏 WebView 同存是鸿蒙被系统杀进程（闪退）主因，
+            // 兼容模式本来串行切换，留 1 页不丢功能、只多一次重载。
+            val cap = if (CompatCookieVault.isCompatMode()) 1 else MAX_POOL
+            if (pool.size <= cap && now - entry.lastUsedMs < IDLE_TIMEOUT_MS) break
             if (pool.remove(k, entry)) {
                 CrashLog.log("GroupWebViewPool trim evict $k url=${entry.lastUrl}")
                 mainHandler.post { destroyEntry(entry) }
@@ -524,7 +535,14 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                 }
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
                     runCatching {
-                        wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                        // 鸿蒙兼容模式后台页优先级让行：IMPORTANT 会让系统宁可杀整个进程
+                        // 也不回收后台渲染进程，表现为闪退；WAIVED 时先回收后台页，
+                        // onRenderProcessGone 已有重建续抓，主界面保得住。
+                        if (CompatCookieVault.isCompatMode()) {
+                            wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true)
+                        } else {
+                            wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                        }
                     }
                 }
                 wv.webChromeClient = android.webkit.WebChromeClient()
