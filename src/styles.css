@@ -4919,3 +4919,7 @@ body,
 .group-top-alert span{max-height:84px;overflow-y:auto;overscroll-behavior:contain}
 .group-top-alert-wrap .group-skip-row{padding:2px 0}
 .mobile-shell .group-top-alert-wrap{padding:8px 10px 0}
+
+/* 2026-12-20 爹爹：群聊消息区必须能收缩成滚动区（flex 子项 min-height 默认
+   auto 会撑高不滚、看起来永远停在顶部），显式 min-height:0 保底部滚动 */
+.group-messages{min-height:0}

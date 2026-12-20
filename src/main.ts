@@ -592,6 +592,9 @@ let groupTargetMenuOpen = false;
 const groupScrollOffsets: Record<string, number> = {};
 let groupScrolledToBottom = true;
 let forceGroupScrollBottom = false;
+// 当前 DOM 里 .group-messages 实际显示的是哪个群。切群时 snapshot 已先变，
+// 保存旧位置必须记到旧群名下，否则旧群的滚动位置会污染新群。
+let renderedGroupId: string | null = null;
 let groupSending = false;
 let pendingGroupImageDataUrl: string | null = null; // 上传图片随下一条发送跟随消息输出
 let groupComposerAlert = "";
@@ -1292,6 +1295,51 @@ function renderQuotaDetailPanel(
   `;
 }
 
+// 群聊消息区滚动：render() 是全量 innerHTML 重建，新 .group-messages 的
+// scrollTop 默认 0（顶部）。以前靠各调用点手动 restore，139 处 render 里
+// 大半没恢复，一刷新/弹提示/状态更新就跳回顶部。现收进 render 本身：
+// 重建前保存、重建后恢复，所有路径都覆盖，不再漏。
+function saveGroupScrollPosition(): void {
+  const msgEl = document.querySelector<HTMLElement>(".group-messages");
+  const gid = renderedGroupId ?? snapshot?.activeGroupId;
+  // clientHeight 为 0 说明消息区当前不可见（列表页/弹窗期），此时读到的
+  // scrollTop 是假的 0，记下来会把「在底部」误判成「在顶部」，跳过不记。
+  if (msgEl && gid && msgEl.clientHeight > 0) {
+    groupScrolledToBottom = msgEl.scrollHeight - msgEl.scrollTop - msgEl.clientHeight <= 64;
+    groupScrollOffsets[gid] = msgEl.scrollTop;
+  }
+}
+
+function restoreGroupScrollPosition(): void {
+  if (!snapshot?.activeGroupId) return;
+  const msgEl = document.querySelector<HTMLElement>(".group-messages");
+  if (!msgEl) return;
+  if (forceGroupScrollBottom || groupScrolledToBottom) {
+    // 在底部（或明确要求到底部：进群/发消息）：钉住底部。
+    // 图片/头像异步加载、输入框伸缩会让内容高度在重建后继续变，
+    // 只钉一次会被后续高度变化甩离底部，所以下一帧和 150ms 后再钉；
+    // 若用户这期间自己滑走了（scrollTop 变了）就不再抢。
+    forceGroupScrollBottom = false;
+    groupScrolledToBottom = true;
+    let pinnedTop = -1;
+    const pin = () => {
+      if (!msgEl.isConnected) return;
+      if (pinnedTop >= 0 && Math.abs(msgEl.scrollTop - pinnedTop) > 2) return;
+      msgEl.scrollTop = msgEl.scrollHeight;
+      pinnedTop = msgEl.scrollTop;
+      if (snapshot?.activeGroupId) groupScrollOffsets[snapshot.activeGroupId] = pinnedTop;
+    };
+    pin();
+    requestAnimationFrame(pin);
+    window.setTimeout(pin, 150);
+  } else if (snapshot.activeGroupId in groupScrollOffsets) {
+    // 用户正翻看历史：保持原位，新消息不把人拽走。
+    msgEl.scrollTop = groupScrollOffsets[snapshot.activeGroupId];
+  } else {
+    msgEl.scrollTop = msgEl.scrollHeight;
+  }
+}
+
 function saveScrollPosition(): void {
   if (!snapshot) return;
   const listEl = document.querySelector<HTMLElement>(".account-list");
@@ -1302,11 +1350,7 @@ function saveScrollPosition(): void {
       scrollOffsets[snapshot.selectedProviderId] = listEl.scrollTop;
     }
   }
-  const msgEl = document.querySelector<HTMLElement>(".group-messages");
-  if (msgEl && snapshot.activeGroupId) {
-    groupScrolledToBottom = msgEl.scrollHeight - msgEl.scrollTop - msgEl.clientHeight <= 64;
-    groupScrollOffsets[snapshot.activeGroupId] = msgEl.scrollTop;
-  }
+  saveGroupScrollPosition();
   const modalOverlayEl = document.querySelector<HTMLElement>(".inline-modal");
   if (modalOverlayEl) {
     modalOverlayScrollTop = modalOverlayEl.scrollTop;
@@ -1330,17 +1374,7 @@ function restoreScrollPosition(): void {
         ? lastGroupListScroll
         : (scrollOffsets[snapshot.selectedProviderId] ?? 0);
   }
-  const msgEl = document.querySelector<HTMLElement>(".group-messages");
-  if (msgEl && snapshot.activeGroupId) {
-    if (forceGroupScrollBottom || groupScrolledToBottom) {
-      msgEl.scrollTop = msgEl.scrollHeight;
-      forceGroupScrollBottom = false;
-    } else if (snapshot.activeGroupId in groupScrollOffsets) {
-      msgEl.scrollTop = groupScrollOffsets[snapshot.activeGroupId];
-    } else {
-      msgEl.scrollTop = msgEl.scrollHeight;
-    }
-  }
+  restoreGroupScrollPosition();
   if (modal.kind !== "none") {
     const modalOverlayEl = document.querySelector<HTMLElement>(".inline-modal");
     if (modalOverlayEl) {
@@ -4487,6 +4521,9 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
 function render(): void {
   const root = document.querySelector<HTMLElement>("#app");
   if (!root || !snapshot) return;
+  // 全量重建前先记下群聊滚动位置，重建后统一恢复到底部/原位，
+  // 免得每个调用点各自记得 restore、漏一个就跳顶部。
+  saveGroupScrollPosition();
 
   const focusedInput = document.activeElement;
   const preservedInputIds = new Set([
@@ -4644,6 +4681,8 @@ function render(): void {
   if (paletteOpen) root.insertAdjacentHTML("beforeend", paletteHtml());
   bindEvents(snapshot, provider);
   scheduleGroupAlertAutoDismiss();
+  restoreGroupScrollPosition();
+  renderedGroupId = document.querySelector(".group-messages") ? snapshot.activeGroupId : null;
   if (accountInputSelection) {
     const input = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(
       `#${accountInputSelection.id}`
@@ -4837,11 +4876,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const gid = row.dataset.selectGroupId;
       if (!gid) return;
       mobileGroupPane = "chat";
+      // 进群一律落到最新消息（底部），不管上次翻到哪。
+      forceGroupScrollBottom = true;
       if (gid === state.activeGroupId) {
         rerenderPreservingScroll();
         return;
       }
-      forceGroupScrollBottom = true;
       await callCommand("select_group_chat", { groupId: gid });
     });
   });
@@ -7362,6 +7402,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         } else {
           viewMode = "groups";
           mobileGroupPane = "chat";
+          forceGroupScrollBottom = true;
           saved = await callCommand("create_group_chat", {
             name: currentModal.nameDraft.trim(),
             members: currentModal.selectedMembers,
