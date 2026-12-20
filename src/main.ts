@@ -184,7 +184,14 @@ function markProbeInFlight(providerId: string | null, accountCount: number): voi
   const until = Date.now() + Math.min(providerId ? 300_000 : 180_000, 20_000 + Math.max(1, accountCount) * 12_000);
   if (providerId) probeInFlightUntilByProvider.set(canonicalProviderId(providerId), until);
   else allProbeInFlightUntil = until;
-  window.setTimeout(() => { render(); restoreScrollPosition(); }, Math.max(1_000, until - Date.now() + 500));
+  window.setTimeout(() => {
+    if (viewMode === "groups" && modal.kind === "none" && snapshot) {
+      const sig = groupViewSignature(snapshot);
+      if (sig === lastGroupViewSignature) return;
+      lastGroupViewSignature = sig;
+    }
+    render(); restoreScrollPosition();
+  }, Math.max(1_000, until - Date.now() + 500));
 }
 
 // 自动探测走直连 invoke（不占 callCommand 的 busy 锁、不刷提示条）；
@@ -211,6 +218,11 @@ async function requestAutoProbe(cmd: string, args: Record<string, unknown>, prov
     if (seqAtStart === callCommandSeq && !busy) {
       snapshot = suppressProbeNotice(snap);
       syncViewModeFromSnapshot(snapshot);
+      if (viewMode === "groups" && modal.kind === "none") {
+        const sig = groupViewSignature(snapshot);
+        if (sig === lastGroupViewSignature) return;
+        lastGroupViewSignature = sig;
+      }
       render();
       restoreScrollPosition();
     }
@@ -578,7 +590,7 @@ function modalOverlayClass(): string {
 }
 const groupDrafts: Record<string, string> = {};
 // 长列表分页：默认只渲染最近60条，点“查看更早”每次+60，避免长群全量DOM卡滑动
-const GROUP_MSG_PAGE = 60;
+const GROUP_MSG_PAGE = 30;
 const groupVisibleCount: Record<string, number> = {};
 const groupTargets: Record<string, AccountKey[]> = {};
 const groupAutoChannels: Record<string, string[]> = {};
@@ -591,6 +603,9 @@ let groupEditOpen = false;
 let groupTargetMenuOpen = false;
 const groupScrollOffsets: Record<string, number> = {};
 let groupScrolledToBottom = true;
+let groupPinToken = 0;
+const processedCoordMsgKeys = new Set<string>();
+const markedReadCounts: Record<string, number> = {};
 let forceGroupScrollBottom = false;
 // 当前 DOM 里 .group-messages 实际显示的是哪个群。切群时 snapshot 已先变，
 // 保存旧位置必须记到旧群名下，否则旧群的滚动位置会污染新群。
@@ -1321,9 +1336,10 @@ function restoreGroupScrollPosition(): void {
     // 若用户这期间自己滑走了（scrollTop 变了）就不再抢。
     forceGroupScrollBottom = false;
     groupScrolledToBottom = true;
+    const token = ++groupPinToken;
     let pinnedTop = -1;
     const pin = () => {
-      if (!msgEl.isConnected) return;
+      if (token !== groupPinToken || !msgEl.isConnected) return;
       if (pinnedTop >= 0 && Math.abs(msgEl.scrollTop - pinnedTop) > 2) return;
       msgEl.scrollTop = msgEl.scrollHeight;
       pinnedTop = msgEl.scrollTop;
@@ -1332,6 +1348,7 @@ function restoreGroupScrollPosition(): void {
     pin();
     requestAnimationFrame(pin);
     window.setTimeout(pin, 150);
+    window.setTimeout(pin, 450);
   } else if (snapshot.activeGroupId in groupScrollOffsets) {
     // 用户正翻看历史：保持原位，新消息不把人拽走。
     msgEl.scrollTop = groupScrollOffsets[snapshot.activeGroupId];
@@ -1698,7 +1715,9 @@ async function waitForReplyMsg(
       lastTick = Date.now();
       const waited = Math.round((Date.now() - startedAt) / 1000);
       groupComposerAlert = `等 @${waitLabel} 回复中（${waited}秒）`;
-      render(); restoreScrollPosition();
+      const alertText = document.querySelector<HTMLElement>(".group-top-alert span");
+      if (alertText) alertText.textContent = groupComposerAlert;
+      else if (groupAlertVisible()) { render(); restoreScrollPosition(); }
     }
     await sleepMs(700);
   }
@@ -4051,8 +4070,21 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
     `;
   }
 
-  for (const m of activeGroup.messages) if (m.role==="assistant"&&m.status==="done"){ coord.settleByReply(activeGroup.id, resolveGroupMessageSenderName(state,m), m.content); coord.remember(activeGroup.id,m.id,resolveGroupMessageSenderName(state,m),m.content); }
-  coord.markRead(activeGroup.id, activeGroup.messages.length);
+  // 只处理最近80条且每条只处理一次：旧写法每次渲染对全部已完成消息逐条
+  // load() 解析localStorage，长群一渲染就卡死无响应。
+  for (const m of activeGroup.messages.slice(-80)) {
+    if (m.role!=="assistant"||m.status!=="done") continue;
+    const key=`${activeGroup.id}:${m.id}:${m.content.length}`;
+    if (processedCoordMsgKeys.has(key)) continue;
+    processedCoordMsgKeys.add(key);
+    const senderName=resolveGroupMessageSenderName(state,m);
+    coord.settleByReply(activeGroup.id, senderName, m.content);
+    coord.remember(activeGroup.id,m.id,senderName,m.content);
+  }
+  if (markedReadCounts[activeGroup.id] !== activeGroup.messages.length) {
+    markedReadCounts[activeGroup.id]=activeGroup.messages.length;
+    coord.markRead(activeGroup.id, activeGroup.messages.length);
+  }
   scheduleQcFlow(state, activeGroup);
   scheduleGoalAutoAdvance(state, activeGroup);
   const workflowMode: GroupWorkflowMode = activeGroup.workflowMode ?? "parallel";
@@ -4061,18 +4093,19 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
   const selectedTargets = (groupTargets[activeGroup.id] ?? []).filter((t) =>
     activeGroup.members.some((m) => sameAccountKey(m, t))
   );
+  const needsAuthKeys = new Set<string>();
+  const busyKeys = new Set<string>();
+  for (const msg of activeGroup.messages) {
+    if (!msg.sender) continue;
+    const k=`${msg.sender.providerId}:${msg.sender.uuid}`;
+    if (msg.status==="needs_auth") needsAuthKeys.add(k);
+    if (msg.status==="queued"||msg.status==="sending"||msg.status==="streaming") busyKeys.add(k);
+  }
   const memberEntries = activeGroup.members.map((m) => {
     const meta = resolveMemberMeta(state, m);
-    const isNeedsAuth = activeGroup.messages.some(
-      (msg) =>
-        msg.status === "needs_auth" && msg.sender && sameAccountKey(msg.sender, m)
-    );
-    const isBusy = activeGroup.messages.some(
-      (msg) =>
-        (msg.status === "queued" || msg.status === "sending" || msg.status === "streaming") &&
-        msg.sender &&
-        sameAccountKey(msg.sender, m)
-    );
+    const memberKey=`${m.providerId}:${m.uuid}`;
+    const isNeedsAuth = needsAuthKeys.has(memberKey);
+    const isBusy = busyKeys.has(memberKey);
     const hasBinding = !meta.isExternal && Boolean(
       (activeGroup.threadBindings ?? []).some((tb) => sameAccountKey(tb.member, m))
     );
@@ -7526,6 +7559,20 @@ function groupModalVisualSignature(s: ManagerSnapshot): string {
   });
 }
 
+let lastGroupViewSignature = "";
+function groupViewSignature(s: ManagerSnapshot): string {
+  const g = s.groupChats.find((x) => x.id === s.activeGroupId);
+  return JSON.stringify([
+    s.notice, s.activeGroupId, s.switchingAccount, s.modalActive,
+    s.accounts.map((a) => [a.providerId, a.uuid, a.alias, a.authState]),
+    (s.accountErrors ?? []).map((e) => [e.providerId, e.uuid, e.message]),
+    s.groupChats.map((x) => [x.id, x.name, x.members.length]),
+    Date.now() < allProbeInFlightUntil,
+    [...probeInFlightUntilByProvider.entries()].filter(([,until])=>Date.now()<until).map(([id])=>id).sort(),
+    g ? [g.name, g.workflowMode, g.captain, g.members, (g.threadBindings ?? []).length,
+      g.messages.slice(-35).map((m) => [m.id, m.status, m.content.length, m.stageLabel ?? "", m.content.slice(-24)])] : null,
+  ]);
+}
 let lastSnapshotRenderAt = 0;
 let snapshotRenderTimer: number | null = null;
 async function bootstrap(): Promise<void> {
@@ -7550,10 +7597,17 @@ async function bootstrap(): Promise<void> {
     if (snapshot.activeAccount || !snapshot.switchingAccount) {
       optimisticSwitching = null;
     }
-    // 群聊流式更新高频全量重渲染会卡死：合并到 150ms 一帧（原 250ms，
-    // 配合后端 350ms 快照节流，首字上屏更快且帧率仍可控）
+    // 状态探测会反复推内容没变的快照：群聊页先比签名，没变不重建整页，
+    // 免得每推一次就全量 innerHTML 重建、消息区跳顶+主线程卡死无响应。
+    if (viewMode === "groups" && modal.kind === "none") {
+      const sig = groupViewSignature(nextSnapshot);
+      if (sig === lastGroupViewSignature) return;
+      lastGroupViewSignature = sig;
+    }
+    // 群聊流式更新高频全量重渲染会卡死：群聊页合并到 350ms 一帧。
     const now = Date.now();
-    if (now - lastSnapshotRenderAt >= 80) {
+    const minGap = viewMode === "groups" ? 350 : 80;
+    if (now - lastSnapshotRenderAt >= minGap) {
       lastSnapshotRenderAt = now;
       saveScrollPosition();
       render();
@@ -7565,7 +7619,7 @@ async function bootstrap(): Promise<void> {
         saveScrollPosition();
         render();
         restoreScrollPosition();
-      }, 85);
+      }, minGap);
     }
   });
 

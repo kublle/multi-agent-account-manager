@@ -4923,3 +4923,11 @@ body,
 /* 2026-12-20 爹爹：群聊消息区必须能收缩成滚动区（flex 子项 min-height 默认
    auto 会撑高不滚、看起来永远停在顶部），显式 min-height:0 保底部滚动 */
 .group-messages{min-height:0}
+
+/* 2026-12-21 跳顶卡死深修：content-visibility 让长气泡高度被低估，
+   scrollHeight 不准、钉底落在半路且滚动时逐个展开卡顿，群聊消息关闭它 */
+.group-msg{content-visibility:visible;contain-intrinsic-size:none}
+.group-messages{will-change:auto}
+
+.group-messages{overflow-anchor:none;contain:layout style paint}
+.group-msg{contain:layout style}
