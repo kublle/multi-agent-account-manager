@@ -10,6 +10,9 @@ interface Store { ledger: LedgerEntry[]; goals: Record<string, GroupGoal>; memor
 function load(): Store { try { return JSON.parse(localStorage.getItem(KEY) || "") as Store; } catch { return { ledger: [], goals: {}, memory: [], seen: [] }; } }
 function save(s: Store) { s.ledger = s.ledger.slice(-200); s.memory = s.memory.slice(-600); s.seen = s.seen.slice(-1000); try { localStorage.setItem(KEY, JSON.stringify(s)); } catch {} }
 export const isPass = (t: string) => /^\[PASS\][。.!！\s]*$/i.test(t.trim());
+/** 失败占位不是回复：执行失败/无回复/回复失败绝不能进质检、整合。 */
+export const isFailureReply = (t: string) =>
+  /(执行失败或无回复|（执行失败|回复失败|无回复|没抓到回复|等待回复超时)/.test(t.trim());
 export function wouldCycle(ledger: LedgerEntry[], from: string, to: string): boolean {
   // 等待环：to 正在等 from（pending call to->...->from）时拒绝 from->to
   const edges = ledger.filter(e => e.kind === "call" && e.status === "pending");
@@ -119,6 +122,7 @@ export function qcRound(replies: Array<{sender:string;content:string;status:stri
     if (r.status==="error"||r.status==="needs_auth") { issues.push({sender:r.sender,level:"error",text:r.status==="needs_auth"?"未登录/待授权，没产出":"回复失败，没产出"}); score-=25; continue; }
     if (r.status!=="done") { issues.push({sender:r.sender,level:"warn",text:"还在回复中，未落定"}); score-=10; continue; }
     if (isPass(t)) continue;
+    if (isFailureReply(t)) { issues.push({sender:r.sender,level:"error",text:"执行失败或无回复，没产出"}); score-=30; continue; }
     if (!t || STATUS_ONLY.test(t)) { issues.push({sender:r.sender,level:"error",text:"只有状态行/时间/计费，没有正文"}); score-=30; continue; }
     if (t.length < 20) { issues.push({sender:r.sender,level:"warn",text:`回复太短（${t.length}字），可能没做完`}); score-=10; }
     if (!/(结论|结果|完成|建议|方案|已|是|：|:|。)/.test(t)) { issues.push({sender:r.sender,level:"warn",text:"看不出结论"}); score-=8; }
@@ -139,6 +143,7 @@ export function qcFixPrompt(report: QcReport): string {
 // —— 质检流程：完成→提交质检→有问题@完成人整改→整改完@质检复检→没问题@队长 ——
 export interface QcFlow { stage: "qc"|"rework"|"passed"|"failed"; completer: string; qc: string; captain: string; round: number; }
 export function parseQcVerdict(text: string): "pass"|"fail"|null {
+  if (isFailureReply(text)) return "fail";
   if (/【质检不通过】|质检不通过|需要整改/.test(text)) return "fail";
   if (/【质检通过】|质检通过/.test(text)) return "pass";
   return null;

@@ -568,6 +568,24 @@ pub fn preset_provider_specs() -> Vec<ProviderSpec> {
             "https://www.tiangong.cn/",
             &["tiangong.cn", "skywork.ai"],
         ),
+        // 千问（原通义千问，国内版）：对话入口 qianwen.com，不用海外
+        // chat.qwen.ai，也不用已变实验室展示站的 tongyi.aliyun.com。
+        // 放行域名只加必需：qianwen.com 本站、alicdn.com 静态资源、
+        // aliyun.com 阿里账号、taobao.com 淘宝授权、alipay.com 支付宝
+        // 授权、appleid.apple.com Apple 登录。登录跳转真机待验。
+        mk(
+            "qianwen",
+            "千问",
+            "https://www.qianwen.com/",
+            &[
+                "qianwen.com",
+                "alicdn.com",
+                "aliyun.com",
+                "taobao.com",
+                "alipay.com",
+                "appleid.apple.com",
+            ],
+        ),
         // Qoder 是桌面 IDE/智能体平台，网页入口为官网登录；群聊抓取走通用适配。
         mk(
             "qoder",
@@ -655,6 +673,7 @@ mod tests {
             "todayai",
             "yuanbao",
             "tiangong",
+            "qianwen",
             "qoder",
             "tabbit",
         ] {
@@ -713,6 +732,7 @@ mod tests {
             "todayai",
             "yuanbao",
             "tiangong",
+            "qianwen",
             "qoder",
             "tabbit",
         ] {

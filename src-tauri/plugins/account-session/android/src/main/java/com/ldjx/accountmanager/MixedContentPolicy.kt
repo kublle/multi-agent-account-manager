@@ -19,6 +19,7 @@ internal object MixedContentPolicy {
         "workbuddy", // WorkBuddy
         "yuanbao", // 腾讯元宝
         "tiangong", // 天工智能体
+        "qianwen", // 千问（国内平台同档放宽，仍非全放行）
     )
 
     fun modeFor(providerId: String?): Int {

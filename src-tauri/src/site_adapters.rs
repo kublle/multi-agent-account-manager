@@ -256,7 +256,7 @@ pub fn builtin_site_adapters() -> Vec<SiteAdapterConfig> {
       assistant_message_selectors: svec(&["[data-role=\"assistant\"]", "[data-testid*=\"assistant\" i]", "[class*=\"assistant\" i]", "[class*=\"markdown\" i]", "[class*=\"message-content\" i]", "[class*=\"reply\" i]", "[class*=\"agent-message\" i]"]),
       new_chat_selectors: Vec::new(),
       new_chat_url: Some("https://www.workbuddy.cn/app".to_string()),
-      thread_url_patterns: svec(&["/app/", "/chat/"]),
+      thread_url_patterns: svec(&["/chat/", "/conversation/"]),
       transient_status_words: svec(&["思考中","正在思考","生成中","正在生成","处理中","正在处理","执行中","正在执行","调用工具","工具调用","搜索中","正在搜索","分析中","正在分析","规划中","任务执行中","Working","Thinking"]),
       chat_api_patterns: svec(&["/api/", "/chat", "/completion", "/stream"]),
       prefer_enter_submit: true,
@@ -356,6 +356,36 @@ pub fn builtin_site_adapters() -> Vec<SiteAdapterConfig> {
       chat_api_patterns: svec(&["/api/", "/chat", "/completion", "/stream"]),
       prefer_enter_submit: true,
       async_agent: true,
+    },
+    SiteAdapterConfig {
+      // 千问（国内版 qianwen.com）：DOM 未真机核实，用通用输入框探测
+      // （textarea/contenteditable/textbox）+ 通用发送/停止/助手消息选择器；
+      // new_chat_url 供入口自救与回对话直达对话首页，不在对话窗自动切回。
+      id: "qianwen".to_string(),
+      name: "千问".to_string(),
+      host_patterns: svec(&["qianwen.com", "*.qianwen.com"]),
+      composer_selectors: svec(&[
+        "textarea[placeholder*=\"输入\"]",
+        "textarea[placeholder*=\"千问\"]",
+        "textarea",
+        "[contenteditable=\"true\"]",
+        "[role=\"textbox\"]",
+      ]),
+      send_button_selectors: svec(&["button[aria-label*=\"发送\"]", "button[data-testid*=\"send\" i]", "button[aria-label*=\"Send\" i]", "button[type=\"submit\"]"]),
+      stop_button_selectors: svec(&["button[aria-label*=\"停止\"]", "[data-testid*=\"stop\" i]", "[aria-busy=\"true\"]"]),
+      message_list_selectors: Vec::new(),
+      assistant_message_selectors: svec(&["[data-message-author-role=\"assistant\"]", "[data-role=\"assistant\"]", "[data-testid*=\"assistant\" i]", "[class*=\"assistant\" i]", "[class*=\"markdown\" i]", "[class*=\"message-content\" i]", "[class*=\"reply\" i]", "[class*=\"agent-message\" i]"]),
+      new_chat_selectors: svec(&[
+        "button[aria-label*=\"新对话\"]",
+        "button[aria-label*=\"新建\"]",
+        "a[href=\"/\"]",
+      ]),
+      new_chat_url: Some("https://www.qianwen.com/".to_string()),
+      thread_url_patterns: svec(&["/chat/", "/c/", "/conversation/"]),
+      transient_status_words: svec(&["思考中","正在思考","深度思考中","生成中","正在生成","处理中","正在处理","执行中","正在执行","调用工具","搜索中","正在搜索","联网搜索中","分析中","正在分析","阅读中","正在阅读","规划中","任务执行中","深度思考已完成","已深度思考","参考来源","Thinking","Searching","Generating","Working"]),
+      chat_api_patterns: svec(&["/api/", "/chat", "/conversation", "/completion", "/stream"]),
+      prefer_enter_submit: true,
+      async_agent: false,
     },
     SiteAdapterConfig {
       id: "qoder".to_string(),
@@ -888,6 +918,7 @@ mod tests {
     assert_eq!(resolve_adapter_for_host(&dir, "muse.ai").id, "muse");
     assert_eq!(resolve_adapter_for_host(&dir, "sub.muse.ai").id, "muse");
     assert_eq!(resolve_adapter_for_host(&dir, "app.hark.com").id, "hark");
+    assert_eq!(resolve_adapter_for_host(&dir, "www.qianwen.com").id, "qianwen");
     assert_eq!(resolve_adapter_for_host(&dir, "unknown.example.org").id, "generic");
     let _ = fs::remove_dir_all(&dir);
   }

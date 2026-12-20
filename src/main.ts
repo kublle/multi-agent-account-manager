@@ -73,6 +73,7 @@ const PLATFORM_PRESETS: Array<{ id: string; label: string; entryUrl: string }> =
   { id: "xingchen", label: "星辰超级智能体", entryUrl: "https://agent.teleai.com.cn/teleagent" },
   { id: "yuanbao", label: "腾讯元宝", entryUrl: "https://yuanbao.tencent.com/" },
   { id: "tiangong", label: "天工智能体", entryUrl: "https://www.tiangong.cn/" },
+  { id: "qianwen", label: "千问", entryUrl: "https://www.qianwen.com/" },
   { id: "qoder", label: "Qoder", entryUrl: "https://qoder.com/" },
   { id: "tabbit", label: "Tabbit", entryUrl: "https://www.tabbit.com/" },
   { id: "__custom__", label: "自定义网址", entryUrl: "" },
@@ -83,7 +84,7 @@ const PLATFORM_PRESETS: Array<{ id: string; label: string; entryUrl: string }> =
 type ProviderRegion = "domestic" | "foreign";
 const DOMESTIC_PROVIDER_IDS = new Set([
   "doubao", "xiaodou", "deepseek", "deepseek-harness", "yuanbao",
-  "tiangong", "xingchen", "workbuddy", "todayai", "qoder", "tabbit",
+  "tiangong", "xingchen", "workbuddy", "todayai", "qoder", "tabbit", "qianwen",
 ]);
 const FOREIGN_PROVIDER_IDS = new Set([
   "muse", "chatgpt", "grok", "gemini", "claude", "hark",
@@ -172,6 +173,18 @@ function accountConnState(
   return { kind: "unreachable", label: "连不上", detail: pageError ?? "状态异常" };
 }
 
+// 鸿蒙兼容模式（MULTI_PROFILE 不可用）自动开性能模式：关毛玻璃/动画/大阴影，
+// 首页群聊少卡。只在收到鸿蒙兼容提示的设备上置位，小米不触发。
+const COMPAT_FLAG_KEY = "zhiqun-compat-mode";
+function compatModeOn(): boolean {
+  try { return localStorage.getItem(COMPAT_FLAG_KEY) === "1"; } catch { return false; }
+}
+function noteCompatNotice(snap: ManagerSnapshot): void {
+  if (snap.notice?.includes("鸿蒙兼容模式")) {
+    try { localStorage.setItem(COMPAT_FLAG_KEY, "1"); } catch { /* ignore */ }
+    document.documentElement.dataset.perf = "1";
+  }
+}
 function suppressProbeNotice(snap: ManagerSnapshot): ManagerSnapshot {
   if (snap.notice && suppressedProbeNotices.has(snap.notice)) {
     return { ...snap, notice: null };
@@ -206,6 +219,7 @@ async function requestAutoProbe(cmd: string, args: Record<string, unknown>, prov
   const seqAtStart = callCommandSeq;
   try {
     const snap = await invoke<ManagerSnapshot>(cmd, args);
+    noteCompatNotice(snap);
     const notice = snap.notice ?? "";
     if (PROBE_NOTICE_RE.test(notice)) suppressedProbeNotices.add(notice);
     if (providerId) {
@@ -400,6 +414,8 @@ const PROVIDER_LOGOS: Record<string, ProviderLogoSpec> = {
   xingchen: { src: PROVIDER_LOGO_DATA["xingchen"], fullBleed: true },
   yuanbao: { src: PROVIDER_LOGO_DATA["yuanbao"], fullBleed: true },
   tiangong: { src: PROVIDER_LOGO_DATA["tiangong"], fullBleed: false },
+  // 千问暂未取到官方站点图标，用「千」字徽标（provider-logos 里注明），拿到官方图再换。
+  qianwen: { src: PROVIDER_LOGO_DATA["qianwen"], fullBleed: true },
   qoder: { src: PROVIDER_LOGO_DATA["qoder"], fullBleed: false },
   tabbit: { src: PROVIDER_LOGO_DATA["tabbit"], fullBleed: true },
 };
@@ -589,7 +605,7 @@ function modalOverlayClass(): string {
   return shouldAnimateModal ? "inline-modal animate-in" : "inline-modal";
 }
 const groupDrafts: Record<string, string> = {};
-// 长列表分页：默认只渲染最近60条，点“查看更早”每次+60，避免长群全量DOM卡滑动
+// 长列表分页：默认只渲染最近30条，点“查看更早”每次+30，避免长群全量DOM卡滑动
 const GROUP_MSG_PAGE = 30;
 const groupVisibleCount: Record<string, number> = {};
 const groupTargets: Record<string, AccountKey[]> = {};
@@ -1777,10 +1793,22 @@ async function settleReplyWithAutoRetry(
   return finalMsg;
 }
 
+/** 失败分清原因短句：未登录/不在对话窗/发送失败/已发送等超时/没抓到回复。 */
+function shortFailureText(msg: GroupChatMessage): string {
+  const e = msg.error ?? "";
+  if (msg.status === "needs_auth" || /授权|登录态|重新登录|未登录/.test(e)) return "未登录或需授权，点前往查看";
+  if (/不在对话窗|未找到聊天输入框|no_composer/.test(e)) return "页面不在对话窗，点重试";
+  if (/没抓到回复|未抓到回复/.test(e)) return "已发送，没抓到回复，点同步回复";
+  if (/等待回复超时|任务上下文已丢失|回复超时/.test(e)) return "已发送，等回复超时，点同步回复";
+  if (/加载超时|页面还在加载|页面加载/.test(e)) return "页面加载超时，点重试";
+  if (/发送|注入/.test(e)) return "发送失败，点重试";
+  if (e.trim()) return e.trim().slice(0, 30);
+  return "回复失败，点重试";
+}
 function replyFailureReason(name: string, msg: GroupChatMessage | null, timedOut: boolean): string {
   if (timedOut || !msg) return `@${name} 回复超时`;
   if (msg.status === "needs_auth") return `@${name} 需授权，点开确认`;
-  if (msg.status === "error") return `@${name} 回复失败，点重试`;
+  if (msg.status === "error") return `@${name} ${shortFailureText(msg)}`;
   if (isStatusOnlyReply(msg)) return `@${name} 没抓到回复，点重试`;
   return `@${name} 回复为空`;
 }
@@ -4004,7 +4032,18 @@ function scheduleQcFlow(state: ManagerSnapshot, group: GroupChatRecord) {
   if (li<0) return;
   const userMsg=msgs[li]; const round=msgs.slice(li+1).filter(m=>m.role==="assistant");
   if (!round.length || round.some(m=>["queued","sending","streaming"].includes(m.status))) return;
-  const done=round.filter(m=>m.status==="done"&&m.content.trim()&&!coord.isPass(m.content));
+  const done=round.filter(m=>m.status==="done"&&m.content.trim()&&!coord.isPass(m.content)&&!coord.isFailureReply(m.content));
+  // 上游失败绝不质检通过/整合：停下报错，保留气泡上的重试/同步/前往查看。
+  const failed=round.filter(m=>m.status==="error"||m.status==="needs_auth"||coord.isFailureReply(m.content));
+  if (failed.length) {
+    const claim0=`qc:${group.id}:${userMsg.id}:failed-stop`;
+    if (!coord.hasAutoClaim(claim0) && coord.claimAutoAdvance(claim0)) {
+      coord.setQcFlow(group.id,{stage:"failed",completer:resolveGroupMessageSenderName(state,failed[0]),qc:"",captain:"",round:0});
+      groupComposerAlert=`@${resolveGroupMessageSenderName(state,failed[0])} ${shortFailureText(failed[0])}，已停下，不走质检整合`;
+      render(); restoreScrollPosition();
+    }
+    return;
+  }
   if (!done.length) return;
   const captainKey=group.captain??group.members[0]; if(!captainKey) return;
   const captainName=resolveMemberMeta(state,captainKey).alias;
@@ -4028,7 +4067,13 @@ function scheduleQcFlow(state: ManagerSnapshot, group: GroupChatRecord) {
       groupComposerAlert=`已提交质检：@${qcName} 检查 ${completerName} 的完成结果`;
       await send(qcKey,`@${qcName} 【提交质检】${completerName} 已完成，请你质检下面结果：查完整性、证据、结论、与任务是否对齐。没问题回复开头写【质检通过】并 @${captainName}；有问题回复开头写【质检不通过】列明问题并 @${completerName} 整改。本地预检：${local.verdict} ${local.score}分${local.issues.length?"，"+local.issues.map(i=>i.text).join("；"):""}。\n${integrated}`);
     } else if (marker==="qc") {
-      const verdict=coord.parseQcVerdict(done.map(m=>m.content).join("\n")) ?? (/(问题|不足|缺少|错误|整改|不完整|未完成)/.test(done.map(m=>m.content).join("\n")) ? "fail" : "pass");
+      const verdict=coord.parseQcVerdict(done.map(m=>m.content).join("\n"));
+      if (!verdict) {
+        coord.setQcFlow(group.id,{stage:"failed",completer:completerName,qc:qcName,captain:captainName,round:reworkCount+1});
+        groupComposerAlert="质检没给明确结论，已停下，点重试或换人质检";
+        render(); restoreScrollPosition();
+        return;
+      }
       if (verdict==="fail") {
         if (reworkCount>=10){ coord.setQcFlow(group.id,{stage:"failed",completer:completerName,qc:qcName,captain:captainName,round:reworkCount}); groupComposerAlert="质检整改已达10轮仍不通过，已停下等你处理，避免无限烧额度"; render(); return; }
         coord.setQcFlow(group.id,{stage:"rework",completer:completerName,qc:qcName,captain:captainName,round:reworkCount+1});
@@ -4295,7 +4340,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
                 : msg.status === "error"
                   ? `
                     <div class="group-error-box">
-                      <span>回复失败，点重试</span>
+                      <span>${escapeHtml(shortFailureText(msg))}</span>
                       <div class="group-error-ops">
                         <button class="mini-btn primary-text" data-retry-msg-id="${escapeHtml(msg.id)}" type="button">重试</button>
                         ${canSyncReply ? `<button class="mini-btn" data-sync-msg-id="${escapeHtml(msg.id)}" type="button" ${isSyncing ? "disabled" : ""}>${isSyncing ? "同步中…" : "同步回复"}</button>` : ""}
@@ -7578,6 +7623,7 @@ let snapshotRenderTimer: number | null = null;
 async function bootstrap(): Promise<void> {
   await listen<ManagerSnapshot>("manager-state-changed", (event) => {
     const prevSnapshot = snapshot;
+    noteCompatNotice(event.payload);
     const nextSnapshot = suppressProbeNotice(event.payload);
     if (
       modal.kind === "group" &&
@@ -7606,7 +7652,7 @@ async function bootstrap(): Promise<void> {
     }
     // 群聊流式更新高频全量重渲染会卡死：群聊页合并到 350ms 一帧。
     const now = Date.now();
-    const minGap = viewMode === "groups" ? 350 : 80;
+    const minGap = viewMode === "groups" ? 350 : compatModeOn() ? 200 : 80;
     if (now - lastSnapshotRenderAt >= minGap) {
       lastSnapshotRenderAt = now;
       saveScrollPosition();
@@ -7788,6 +7834,7 @@ async function bootstrap(): Promise<void> {
 
 // —— 借原版5项：命令面板/性能模式/文档提取（委托监听，render 重建不丢）——
 borrow.setPerfMode(borrow.perfModeOn());
+if (compatModeOn()) document.documentElement.dataset.perf = "1";
 function paletteItems(): borrow.PaletteItem[] {
   if (!snapshot) return [];
   const items: borrow.PaletteItem[] = [];

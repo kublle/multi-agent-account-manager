@@ -73,6 +73,9 @@ class AccountWebActivity : AppCompatActivity() {
     private lateinit var headerTitleView: TextView
     private lateinit var mainWebContainer: FrameLayout
     private lateinit var loadingView: ProgressBar
+    private lateinit var loadingOverlay: LinearLayout
+    private lateinit var loadingTextView: TextView
+    private lateinit var loadingActions: LinearLayout
     private lateinit var popupOverlayRoot: LinearLayout
     private lateinit var popupDomainLabel: TextView
     private lateinit var popupWebContainer: FrameLayout
@@ -101,6 +104,11 @@ class AccountWebActivity : AppCompatActivity() {
     private val activeBlobSessions = HashMap<String, BlobTransferSession>()
     private val blobBridge = AndroidBlobDownloadBridge()
     private var downloadBannerHideRunnable: Runnable? = null
+    // 鸿蒙空白兜底：加载看门狗（超时自动重载一次，再不行给恢复按键）
+    private var blankWatchdog: Runnable? = null
+    private var blankAutoReloads = 0
+    private var renderGoneRebuilds = 0
+    private var clearHistoryOnFinish = false
     private var lastDownloadedUri: Uri? = null
     private var lastDownloadedMime: String = "*/*"
     private var lastDownloadedFallbackDir: File? = null
@@ -984,10 +992,9 @@ class AccountWebActivity : AppCompatActivity() {
             this,
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
-                    if (popupWebView != null) {
-                        destroyPopupWebView()
-                        return
-                    }
+                    // 系统返回先走网页历史（WorkBuddy 专家/技能子页回对话），
+                    // 没历史了才回账号列表，不再一按返回就退出账号页。
+                    if (goBackInPage()) return
                     returnToAccountList()
                 }
             },
@@ -1142,16 +1149,29 @@ class AccountWebActivity : AppCompatActivity() {
             )
         }
 
-        val backBtn = Button(this).apply {
-            text = "← 账号"
+        fun topBtn(label: String, action: () -> Unit) = Button(this).apply {
+            text = label
             textSize = 13f
             isAllCaps = false
-            setOnClickListener {
-                if (popupWebView != null) {
-                    destroyPopupWebView()
-                } else {
-                    returnToAccountList()
-                }
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = dp(44)
+            minimumHeight = dp(44)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setOnClickListener { action() }
+        }
+        val backBtn = topBtn("← 账号") {
+            if (popupWebView != null) {
+                destroyPopupWebView()
+            } else {
+                returnToAccountList()
+            }
+        }
+        // WorkBuddy 点进专家/技能/连接器后页面内没有返回：顶部常驻
+        // 「返回」走网页历史、「回对话」直达平台对话首页，全平台通用。
+        val pageBackBtn = topBtn("‹ 返回") {
+            if (!goBackInPage()) {
+                Toast.makeText(this, "已在对话页，点「← 账号」回列表", Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -1169,24 +1189,22 @@ class AccountWebActivity : AppCompatActivity() {
             )
         }
 
-        val refreshBtn = Button(this).apply {
-            text = "刷新"
-            textSize = 13f
-            isAllCaps = false
-            setOnClickListener {
-                val target = popupWebView ?: mainWebView
-                if (target != null) {
-                    if (target.url.isNullOrBlank()) {
-                        currentSpec?.let { target.loadUrl(it.entryUrl) }
-                    } else {
-                        target.reload()
-                    }
+        val homeBtn = topBtn("回对话") { goToChatHome() }
+        val refreshBtn = topBtn("刷新") {
+            val target = popupWebView ?: mainWebView
+            if (target != null) {
+                if (target.url.isNullOrBlank()) {
+                    currentSpec?.let { target.loadUrl(it.entryUrl) }
+                } else {
+                    target.reload()
                 }
             }
         }
 
         topBar.addView(backBtn)
+        topBar.addView(pageBackBtn)
         topBar.addView(headerTitleView)
+        topBar.addView(homeBtn)
         topBar.addView(refreshBtn)
 
         val contentFrame = FrameLayout(this).apply {
@@ -1197,14 +1215,6 @@ class AccountWebActivity : AppCompatActivity() {
             )
         }
 
-        loadingView = ProgressBar(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                dp(36),
-                dp(36),
-                Gravity.CENTER,
-            )
-        }
-
         mainWebContainer = FrameLayout(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1212,8 +1222,53 @@ class AccountWebActivity : AppCompatActivity() {
             )
         }
 
-        contentFrame.addView(loadingView)
+        // 加载兜底盖在 WebView 上面：以前转圈在容器下面，页面没出来
+        // 就是一整块空白（鸿蒙慢更明显）。现在有字、有恢复按键。
+        loadingView = ProgressBar(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
+        }
+        loadingTextView = TextView(this).apply {
+            text = "正在打开…"
+            setTextColor(Color.parseColor("#374151"))
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(12), dp(16), dp(4))
+        }
+        loadingActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setPadding(0, dp(8), 0, 0)
+            addView(topBtn("重新加载") {
+                blankAutoReloads = 0
+                showLoading("正在重新加载…")
+                val target = mainWebView
+                if (target == null || target.url.isNullOrBlank()) {
+                    currentSpec?.let { target?.loadUrl(it.entryUrl) }
+                } else {
+                    target.reload()
+                }
+            })
+            addView(topBtn("回对话") { goToChatHome() })
+            addView(topBtn("← 账号") { returnToAccountList() })
+        }
+        loadingOverlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            isClickable = true
+            isFocusable = true
+            setBackgroundColor(Color.parseColor("#F7F7F7"))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            addView(loadingView)
+            addView(loadingTextView)
+            addView(loadingActions)
+        }
+
         contentFrame.addView(mainWebContainer)
+        contentFrame.addView(loadingOverlay)
         column.addView(topBar)
         column.addView(contentFrame)
 
@@ -1379,6 +1434,120 @@ class AccountWebActivity : AppCompatActivity() {
         ViewCompat.requestApplyInsets(root)
     }
 
+
+    // —— 页面内返回 / 回对话（WorkBuddy 专家·技能子页无返回键的兜底）——
+    private fun normalizedPath(url: String?): String {
+        val uri = url?.let { runCatching { Uri.parse(it) }.getOrNull() } ?: return ""
+        val host = uri.host?.lowercase().orEmpty()
+        val path = (uri.path ?: "").trimEnd('/').ifEmpty { "/" }
+        return "$host$path"
+    }
+
+    private fun isAtChatHome(view: WebView): Boolean {
+        val spec = currentSpec ?: return false
+        return normalizedPath(view.url) == normalizedPath(spec.entryUrl)
+    }
+
+    /** 先走网页历史后退；已在对话首页或没历史返回 false，交给调用方回账号列表/提示。 */
+    private fun goBackInPage(): Boolean {
+        val popup = popupWebView
+        if (popup != null) {
+            if (popup.canGoBack()) {
+                popup.goBack()
+            } else {
+                destroyPopupWebView()
+            }
+            return true
+        }
+        val view = mainWebView ?: return false
+        if (view.canGoBack() && !isAtChatHome(view)) {
+            view.goBack()
+            return true
+        }
+        return false
+    }
+
+    /** 直达该平台对话首页（entryUrl）。用户手动点才跳，不自动打断登录/授权。 */
+    private fun goToChatHome() {
+        val spec = currentSpec ?: return
+        if (popupWebView != null) destroyPopupWebView()
+        val view = mainWebView ?: return
+        hideLoading()
+        if (isAtChatHome(view)) {
+            Toast.makeText(this, "已在对话页", Toast.LENGTH_SHORT).show()
+            return
+        }
+        // 跳回对话后清历史，系统返回不再弹回专家/技能子页。
+        clearHistoryOnFinish = true
+        if (CompatCookieVault.isCompatMode()) showLoading("正在回对话…")
+        view.loadUrl(spec.entryUrl)
+    }
+
+    // —— 鸿蒙空白兜底：加载提示 + 超时重载一次 + 恢复按键 ——
+    private fun showLoading(text: String) {
+        if (!::loadingOverlay.isInitialized) return
+        loadingTextView.text = text
+        loadingView.visibility = View.VISIBLE
+        loadingActions.visibility = View.GONE
+        loadingOverlay.visibility = View.VISIBLE
+        scheduleBlankWatchdog()
+    }
+
+    private fun showLoadingRecovery(text: String) {
+        if (!::loadingOverlay.isInitialized) return
+        cancelBlankWatchdog()
+        loadingTextView.text = text
+        loadingView.visibility = View.GONE
+        loadingActions.visibility = View.VISIBLE
+        loadingOverlay.visibility = View.VISIBLE
+    }
+
+    private fun hideLoading() {
+        cancelBlankWatchdog()
+        if (::loadingOverlay.isInitialized) loadingOverlay.visibility = View.GONE
+    }
+
+    private fun cancelBlankWatchdog() {
+        blankWatchdog?.let { uiHandler.removeCallbacks(it) }
+        blankWatchdog = null
+    }
+
+    private fun scheduleBlankWatchdog() {
+        // 只在鸿蒙兼容路径启用自动重载，小米真隔离路径行为不变。
+        if (!CompatCookieVault.isCompatMode()) return
+        cancelBlankWatchdog()
+        val spec = currentSpec
+        val task = Runnable {
+            if (loadingOverlay.visibility != View.VISIBLE) return@Runnable
+            if (currentSpec !== spec) return@Runnable
+            // 已揭示可用的页面不自动重载打断登录/操作，只撤掉提示层。
+            if (mainInputEnabled) {
+                hideLoading()
+                return@Runnable
+            }
+            val view = mainWebView
+            if (view != null && blankAutoReloads < 1 && view.progress < 100) {
+                blankAutoReloads += 1
+                loadingTextView.text = "打开有点慢，正在重试…"
+                if (view.url.isNullOrBlank()) {
+                    spec?.let { view.loadUrl(it.entryUrl) }
+                } else {
+                    view.reload()
+                }
+                scheduleBlankWatchdog()
+            } else if (view != null && blankAutoReloads < 1) {
+                // 页面已加载完但一直没揭示（核验卡住）：再等一轮，不重载打断登录。
+                blankAutoReloads += 1
+                loadingTextView.text = "页面已打开，正在核验…"
+                scheduleBlankWatchdog()
+            } else {
+                showLoadingRecovery("页面没打开，点「重新加载」或「回对话」试试")
+            }
+        }
+        blankWatchdog = task
+        uiHandler.postDelayed(task, 12_000L)
+    }
+
     @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
     fun bindSessionSpec(spec: AndroidAccountSessionSpec) {
         releaseSessionViews(keepPage = true)
@@ -1386,8 +1555,10 @@ class AccountWebActivity : AppCompatActivity() {
         currentSpec = spec
         activeSessionGeneration.incrementAndGet()
         mainInputEnabled = false
+        blankAutoReloads = 0
+        clearHistoryOnFinish = false
         headerTitleView.text = "正在核验会话…"
-        loadingView.visibility = View.VISIBLE
+        showLoading("正在打开…")
 
         // 兼容模式提示已由管理页 notice 明示；此处不拦截打开。
         // v0.3.1 同步账号打开崩溃修复：WebView 构造/Profile 绑定/配置/挂载/加载
@@ -1430,6 +1601,9 @@ class AccountWebActivity : AppCompatActivity() {
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                 if (view !== mainWebView || currentSpec !== spec) return
                 mainLoadFailed = false
+                if (CompatCookieVault.isCompatMode() && popupWebView == null) {
+                    showLoading("正在打开页面…")
+                }
                 committedAuthority = null
                 spec.timezoneInitScript?.takeIf { it.isNotBlank() }?.let { tzScript ->
                     view.evaluateJavascript(tzScript, null)
@@ -1441,6 +1615,9 @@ class AccountWebActivity : AppCompatActivity() {
                 if (view === mainWebView && currentSpec === spec && request.isForMainFrame) {
                     mainLoadFailed = true
                     committedAuthority = null
+                    if (CompatCookieVault.isCompatMode()) {
+                        showLoadingRecovery("页面没打开，检查网络后点「重新加载」")
+                    }
                 }
             }
 
@@ -1502,6 +1679,19 @@ class AccountWebActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView, url: String?) {
                 if (!ownsMainView(view, spec)) return
+                if (clearHistoryOnFinish) {
+                    clearHistoryOnFinish = false
+                    runCatching { view.clearHistory() }
+                }
+                if (CompatCookieVault.isCompatMode()) {
+                    if (mainInputEnabled) {
+                        hideLoading()
+                    } else if (loadingOverlay.visibility == View.VISIBLE &&
+                        loadingActions.visibility != View.VISIBLE
+                    ) {
+                        loadingTextView.text = "页面已打开，正在核验…"
+                    }
+                }
                 // 前台登录落盘：每页加载完立刻 flush，登录跳转后进程被杀也不丢 cookie。
                 flushProfileCookies(view)
                 restoreCompatLocalStorage(view, spec, url)
@@ -1518,8 +1708,21 @@ class AccountWebActivity : AppCompatActivity() {
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                 if (view === mainWebView && currentSpec === spec) {
-                    AccountSessionCoordinator.emitSessionFailed(spec.switchSeq, spec.viewInstanceId, "账号页面已被系统回收，请重新打开")
-                    closeAndFinishFromManager()
+                    if (CompatCookieVault.isCompatMode() && renderGoneRebuilds < 1 &&
+                        AccountSessionCoordinator.isCurrent(spec.switchSeq, spec.viewInstanceId)
+                    ) {
+                        // 鸿蒙渲染进程被系统回收：原地重建一次，不直接踢回列表。
+                        renderGoneRebuilds += 1
+                        Toast.makeText(this@AccountWebActivity, "页面被系统回收，正在重新打开…", Toast.LENGTH_SHORT).show()
+                        mainWebView = null
+                        mainWebContainer.removeAllViews()
+                        runCatching { view.destroy() }
+                        uiHandler.post { if (currentSpec === spec) bindSessionSpec(spec) }
+                    } else {
+                        Toast.makeText(this@AccountWebActivity, "账号页面已被系统回收，请重新打开", Toast.LENGTH_SHORT).show()
+                        AccountSessionCoordinator.emitSessionFailed(spec.switchSeq, spec.viewInstanceId, "账号页面已被系统回收，请重新打开")
+                        closeAndFinishFromManager()
+                    }
                 }
                 return true
             }
@@ -1817,7 +2020,9 @@ class AccountWebActivity : AppCompatActivity() {
         }
         val wv = mainWebView ?: return
         headerTitleView.text = title
-        loadingView.visibility = View.GONE
+        blankAutoReloads = 0
+        renderGoneRebuilds = 0
+        hideLoading()
         wv.visibility = View.VISIBLE
         wv.isFocusable = true
         wv.isFocusableInTouchMode = true
@@ -1927,7 +2132,13 @@ class AccountWebActivity : AppCompatActivity() {
                 // 未确认登录前探针加速（1.5s）：手机号验证码登录多为 SPA
                 // 内跳转、无 onPageFinished，靠探针尽快确认登录并 flush
                 // cookie 落盘；已登录后恢复 4.5s 低频，不增常态开销。
-                uiHandler.postDelayed(this, if (wasAuth) 4500L else 1500L)
+                // 鸿蒙兼容路径探针放慢，少抢主线程；小米保持原频率。
+                val probeGap = if (CompatCookieVault.isCompatMode()) {
+                    if (wasAuth) 8000L else 2500L
+                } else {
+                    if (wasAuth) 4500L else 1500L
+                }
+                uiHandler.postDelayed(this, probeGap)
             }
         }
         identityProbeRunnable = task
@@ -1993,6 +2204,7 @@ class AccountWebActivity : AppCompatActivity() {
     }
 
     private fun releaseSessionViews(keepPage: Boolean = false) {
+        cancelBlankWatchdog()
         val spec = currentSpec
         val view = mainWebView
         val retain = keepPage && mainInputEnabled && popupWebView == null && committedAuthority != null &&

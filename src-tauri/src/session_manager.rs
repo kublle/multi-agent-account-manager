@@ -2565,7 +2565,7 @@ fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_text: &
 
     if (!composer) {
       if ((window.__maamAuthCheck && window.__maamAuthCheck.status === 'invalid') || hasLoginForm || /^\/(login|signin|signup|auth)\b/.test(path)) {
-        return JSON.stringify({ ok: false, status: 'logged_out', error: '该账号登录态已失效，请前往重新登录' });
+        return JSON.stringify({ ok: false, status: 'logged_out', error: '未登录，请前往重新登录' });
       }
       const bodyTxt = (document.body && document.body.innerText) || '';
       const hasRetryBtn = Array.from(document.querySelectorAll('button, a, [role="button"]')).some((el) => {
@@ -2602,9 +2602,14 @@ fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_text: &
           ? adapter.threadUrlPatterns.map((p) => String(p || '').toLowerCase()).filter(Boolean)
           : [];
         const exactEntry = /^\/(today|app|home|chat|agent|teleagent)?\/?$/.test(path);
-        const inThread = !exactEntry && threadPats.some((p) => path.includes(p));
+        // 专家/技能/连接器/工作台等非对话页：哪怕路径带 /app/、/teleagent
+        // 也不是会话页（WorkBuddy 停专家页找不到输入框教训），必须切回对话。
+        const nonChatPage = /(experts?|skills?|connectors?|discover|explore|tools?|workspace|dashboard|console|tasks?|projects?|history|settings|profile)/i.test(path)
+          || /搜索专家|专家.*技能.*连接器/.test(bodyTxt.slice(0, 2000));
+        const inThread = !exactEntry && !nonChatPage && threadPats.some((p) => path.includes(p));
         const landingish = host.includes('todayai.cn')
           || exactEntry
+          || nonChatPage
           || /^\/(workspace|dashboard|console|tasks?|projects?|history|agents?|bots?|tools?|discover|explore)\/?$/.test(path)
           || (!inThread && Boolean(adapter.newChatUrl));
         if (landingish && (!lastRescue || Date.now() - lastRescue > 30000)) {
@@ -2636,7 +2641,7 @@ fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_text: &
           }
         }
       } catch (_) {}
-      return JSON.stringify({ ok: false, status: 'no_composer', error: '当前页面未找到聊天输入框（' + host + path + ' ' + (document.title || '').slice(0, 40) + '），请切换至该账号会话页检查' });
+      return JSON.stringify({ ok: false, status: 'no_composer', error: '页面不在对话窗，没找到输入框' });
     }
 
     const resolveChatColumn = (comp) => {
@@ -3280,12 +3285,12 @@ fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> String {
       const lines = s.split(/\r?\n/).map((l) => l.trim().replace(/[。….\s]+$/g, '')).filter(Boolean);
       if (lines.length === 0 || lines.length > 3 || s.length > 100) return false;
       return lines.every((l) =>
-        /^(?:Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆|WorkBuddy|星辰|星辰超级智能体|Today AI|Codex|DeepSeek Harness|DSH)$/i.test(l)
+        /^(?:Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆|WorkBuddy|星辰|星辰超级智能体|千问|Today AI|Codex|DeepSeek Harness|DSH)$/i.test(l)
         || /^(?:正在|努力|准备|开始)[^\n。！？!?]{1,32}$/.test(l)
         || /^[\u4e00-\u9fa5A-Za-z0-9 _\-]{1,18}中$/.test(l)
         || /^(?:正在|努力|开始)?(?:搜索|联网搜索|检索|查询|思考|深度思考|分析|阅读|读取|读入|解析|打开|下载|提取|整合|合并|修订|完善|优化|确认|等待|接收|获取|拉取|同步|写入|保存|浏览|整理|生成|处理|准备|加载|连接|预热|调用|执行|工作|研究|检查|审阅|评审|核对|评估|起草|撰写|编写|规划|制定|综合|汇总|梳理|对比|查看|构思|草拟|校验|复核|总结)[^\n。！？!?]{0,30}$/.test(l)
         || /^(?:已(?:搜索|阅读|读取|检索|解析|接收|获取|加载|打开|提取|合并|整合|浏览|思考|检查|审阅|核对|处理|完成|运行|执行)[^\n。！？!?]{0,24})$/.test(l)
-        || /^(?:WorkBuddy|星辰|Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆)?\s*已(?:处理|完成|运行|执行|思考)\s*\d+(?:\.\d+)?\s*(?:s|秒|ms|分钟|min)?$/i.test(l)
+        || /^(?:WorkBuddy|星辰|Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆|千问)?\s*已(?:处理|完成|运行|执行|思考)\s*\d+(?:\.\d+)?\s*(?:s|秒|ms|分钟|min)?$/i.test(l)
         || /^(?:共消耗|本次消耗|已消耗|消耗|共计消耗|积分消耗)\s*\d+(?:\.\d+)?\s*积分[^\n]{0,40}$/.test(l)
         || /^积分\s*[:：]?\s*\d+(?:\.\d+)?[^\n]{0,40}$/.test(l)
         || /^\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?$/.test(l)
@@ -3316,18 +3321,18 @@ fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> String {
         return '';
       }
       // 星辰/WorkBuddy：状态行「WorkBuddy 已处理 25s」与时间戳行不是正文，剥掉；纯状态/时间戳返回空继续等正文
-      s = s.replace(/^(?:(?:WorkBuddy|星辰|Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆)?\s*已(?:处理|完成|运行|执行|思考)\s*\d+(?:\.\d+)?\s*(?:s|秒|ms|分钟|min)?|\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?|\d{1,2}:\d{2}(?::\d{2})?)\s*\r?\n+/i, '').trim();
-      s = s.replace(/\r?\n\s*(?:(?:WorkBuddy|星辰|Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆)?\s*已(?:处理|完成|运行|执行|思考)\s*\d+(?:\.\d+)?\s*(?:s|秒|ms|分钟|min)?|\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?|\d{1,2}:\d{2}(?::\d{2})?)\s*$/i, '').trim();
-      if (/^(?:(?:WorkBuddy|星辰|Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆)?\s*已(?:处理|完成|运行|执行|思考)\s*\d+(?:\.\d+)?\s*(?:s|秒|ms|分钟|min)?|\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?|\d{1,2}:\d{2}(?::\d{2})?)$/i.test(s)) { statusBusy = true; if (!progressText) progressText = s; return ''; }
+      s = s.replace(/^(?:(?:WorkBuddy|星辰|Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆|千问)?\s*已(?:处理|完成|运行|执行|思考)\s*\d+(?:\.\d+)?\s*(?:s|秒|ms|分钟|min)?|\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?|\d{1,2}:\d{2}(?::\d{2})?)\s*\r?\n+/i, '').trim();
+      s = s.replace(/\r?\n\s*(?:(?:WorkBuddy|星辰|Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆|千问)?\s*已(?:处理|完成|运行|执行|思考)\s*\d+(?:\.\d+)?\s*(?:s|秒|ms|分钟|min)?|\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?|\d{1,2}:\d{2}(?::\d{2})?)\s*$/i, '').trim();
+      if (/^(?:(?:WorkBuddy|星辰|Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆|千问)?\s*已(?:处理|完成|运行|执行|思考)\s*\d+(?:\.\d+)?\s*(?:s|秒|ms|分钟|min)?|\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?|\d{1,2}:\d{2}(?::\d{2})?)$/i.test(s)) { statusBusy = true; if (!progressText) progressText = s; return ''; }
       // WorkBuddy 计费行「共消耗 0 积分Hy4 flash」不是正文：纯计费行判过程状态继续等正文，混在正文首尾时剥掉
       s = s.replace(/^(?:共消耗|本次消耗|已消耗|消耗|共计消耗|积分消耗)\s*\d+(?:\.\d+)?\s*积分[^\r\n]{0,40}\s*\r?\n+/i, '').trim();
       s = s.replace(/\r?\n\s*(?:共消耗|本次消耗|已消耗|消耗|共计消耗|积分消耗)\s*\d+(?:\.\d+)?\s*积分[^\r\n]{0,40}\s*$/i, '').trim();
       if (/^(?:(?:共消耗|本次消耗|已消耗|消耗|共计消耗|积分消耗)\s*\d+(?:\.\d+)?\s*积分[^\r\n]{0,40}|积分\s*[:：]?\s*\d+(?:\.\d+)?[^\r\n]{0,40})$/i.test(s)) { statusBusy = true; if (!progressText) progressText = s; return ''; }
       const leadStatusRe = /^(?:(?:Muse|Hark)\s*\r?\n+|(?:正在预热|预热中|空闲中|仍在发送中|发送中|正在搜索网页|正在联网搜索|正在搜索|搜索中|正在思考|思考中|读取中|解析中|处理中|生成中|正在[^\r\n。！？!?]{1,28}[。….]?|已(?:搜索|阅读|读取|检索|解析)[^\r\n]{0,20}[。….]?|Thinking[.\s]*|Searching[.\s]*|Reading[.\s]*|Thought(?:\s+process)?(?:\s+for)?\s*\d*(?:\.\d+)?\s*(?:s|sec|seconds?)?|已深度思考[^\r\n]{0,20}|深度思考已完成[^\r\n]{0,20}|思考了\s*\d+(?:\.\d+)?\s*(?:s|秒)|已(?:搜索|参考|引用|浏览|阅读)了?\s*\d+\s*(?:个|篇|条)?\s*(?:网页|来源|资料|结果)?|参考来源\s*[:：]?\s*\d*|显示思路|思考过程|DeepSearch)\s*\r?\n+)+/i;
       s = s.replace(leadStatusRe, '').trim();
-      const leadSpeakerRe = /^(?:(?:Gemini|ChatGPT|Claude|DeepSeek|Grok|Kimi|豆包|小豆|WorkBuddy|星辰|Today AI|Codex|Muse|Hark)\s*(?:说|said|says)\s*[:：]?\s*\r?\n+|(?:Gemini|ChatGPT|Claude|DeepSeek|Grok|Kimi|豆包|小豆|WorkBuddy|星辰|Today AI|Codex|Muse|Hark)\s*(?:说|said|says)\s*[:：]\s*)+/i;
+      const leadSpeakerRe = /^(?:(?:Gemini|ChatGPT|Claude|DeepSeek|Grok|Kimi|豆包|小豆|千问|WorkBuddy|星辰|Today AI|Codex|Muse|Hark)\s*(?:说|said|says)\s*[:：]?\s*\r?\n+|(?:Gemini|ChatGPT|Claude|DeepSeek|Grok|Kimi|豆包|小豆|千问|WorkBuddy|星辰|Today AI|Codex|Muse|Hark)\s*(?:说|said|says)\s*[:：]\s*)+/i;
       s = s.replace(leadSpeakerRe, '').trim();
-      if (/^(?:Gemini|ChatGPT|Claude|DeepSeek|Grok|Kimi|豆包|小豆|WorkBuddy|星辰|Today AI|Codex|Muse|Hark)\s*(?:说|said|says)\s*[:：]?$/i.test(s)) {
+      if (/^(?:Gemini|ChatGPT|Claude|DeepSeek|Grok|Kimi|豆包|小豆|千问|WorkBuddy|星辰|Today AI|Codex|Muse|Hark)\s*(?:说|said|says)\s*[:：]?$/i.test(s)) {
         return '';
       }
       const tailRe = /(?:(?:Muse|Hark)[ \t\r\n]+(?:正在[\u4e00-\u9fa5]{1,10}|[\u4e00-\u9fa5]{1,8}中|已连接|已阅读|消息|Thinking|Warming\s*up|Sending|Working|Searching|Researching|Replying|Retrieving|Loading|Idle|Connected)(?:[ \t\r\n]+消息)?)+$|(?:\r?\n|\s|^)(?:Muse|Hark|已连接|连接中|正在连接|正在预热|预热中|空闲中|仍在发送中|发送中|努力工作中|工作中|努力思考中|正在思考|思考中|正在搜索|正在搜索网页|搜索中|正在检索|检索中|正在回复|回复中|正在分析|分析中|正在查询|查询中|正在处理|处理中|正在生成|生成中|正在准备|准备中|加载中|待命中|消息|停止|发送|Sending|已阅读|给\s*Hark\s*发消息|附加文件|开始听写|添加附件|发送消息|留下心情|共享页面|更多选项|Go to Ideas|Customize your Feed|\d{1,2}:\d{2})$/i;
@@ -4034,12 +4039,12 @@ fn build_group_sync_latest_js(adapter: &SiteAdapterConfig, raw_user_content: &st
       const lines = s.split(/\r?\n/).map((l) => l.trim().replace(/[。….\s]+$/g, '')).filter(Boolean);
       if (lines.length === 0 || lines.length > 3 || s.length > 100) return false;
       return lines.every((l) =>
-        /^(?:Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆|WorkBuddy|星辰|星辰超级智能体|Today AI|Codex|DeepSeek Harness|DSH)$/i.test(l)
+        /^(?:Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆|WorkBuddy|星辰|星辰超级智能体|千问|Today AI|Codex|DeepSeek Harness|DSH)$/i.test(l)
         || /^(?:正在|努力|准备|开始)[^\n。！？!?]{1,32}$/.test(l)
         || /^[\u4e00-\u9fa5A-Za-z0-9 _\-]{1,18}中$/.test(l)
         || /^(?:正在|努力|开始)?(?:搜索|联网搜索|检索|查询|思考|深度思考|分析|阅读|读取|读入|解析|打开|下载|提取|整合|合并|修订|完善|优化|确认|等待|接收|获取|拉取|同步|写入|保存|浏览|整理|生成|处理|准备|加载|连接|预热|调用|执行|工作|研究|检查|审阅|评审|核对|评估|起草|撰写|编写|规划|制定|综合|汇总|梳理|对比|查看|构思|草拟|校验|复核|总结)[^\n。！？!?]{0,30}$/.test(l)
         || /^(?:已(?:搜索|阅读|读取|检索|解析|接收|获取|加载|打开|提取|合并|整合|浏览|思考|检查|审阅|核对|处理|完成|运行|执行)[^\n。！？!?]{0,24})$/.test(l)
-        || /^(?:WorkBuddy|星辰|Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆)?\s*已(?:处理|完成|运行|执行|思考)\s*\d+(?:\.\d+)?\s*(?:s|秒|ms|分钟|min)?$/i.test(l)
+        || /^(?:WorkBuddy|星辰|Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆|千问)?\s*已(?:处理|完成|运行|执行|思考)\s*\d+(?:\.\d+)?\s*(?:s|秒|ms|分钟|min)?$/i.test(l)
         || /^(?:共消耗|本次消耗|已消耗|消耗|共计消耗|积分消耗)\s*\d+(?:\.\d+)?\s*积分[^\n]{0,40}$/.test(l)
         || /^积分\s*[:：]?\s*\d+(?:\.\d+)?[^\n]{0,40}$/.test(l)
         || /^\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?$/.test(l)
@@ -4064,18 +4069,18 @@ fn build_group_sync_latest_js(adapter: &SiteAdapterConfig, raw_user_content: &st
         .trim();
       if (isTransientProgressOnly(s) || isTransientStatusText(s)) return '';
       // 星辰/WorkBuddy：状态行「WorkBuddy 已处理 25s」与时间戳行不是正文，剥掉；纯状态/时间戳返回空继续等正文
-      s = s.replace(/^(?:(?:WorkBuddy|星辰|Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆)?\s*已(?:处理|完成|运行|执行|思考)\s*\d+(?:\.\d+)?\s*(?:s|秒|ms|分钟|min)?|\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?|\d{1,2}:\d{2}(?::\d{2})?)\s*\r?\n+/i, '').trim();
-      s = s.replace(/\r?\n\s*(?:(?:WorkBuddy|星辰|Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆)?\s*已(?:处理|完成|运行|执行|思考)\s*\d+(?:\.\d+)?\s*(?:s|秒|ms|分钟|min)?|\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?|\d{1,2}:\d{2}(?::\d{2})?)\s*$/i, '').trim();
-      if (/^(?:(?:WorkBuddy|星辰|Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆)?\s*已(?:处理|完成|运行|执行|思考)\s*\d+(?:\.\d+)?\s*(?:s|秒|ms|分钟|min)?|\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?|\d{1,2}:\d{2}(?::\d{2})?)$/i.test(s)) { statusBusy = true; if (!progressText) progressText = s; return ''; }
+      s = s.replace(/^(?:(?:WorkBuddy|星辰|Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆|千问)?\s*已(?:处理|完成|运行|执行|思考)\s*\d+(?:\.\d+)?\s*(?:s|秒|ms|分钟|min)?|\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?|\d{1,2}:\d{2}(?::\d{2})?)\s*\r?\n+/i, '').trim();
+      s = s.replace(/\r?\n\s*(?:(?:WorkBuddy|星辰|Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆|千问)?\s*已(?:处理|完成|运行|执行|思考)\s*\d+(?:\.\d+)?\s*(?:s|秒|ms|分钟|min)?|\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?|\d{1,2}:\d{2}(?::\d{2})?)\s*$/i, '').trim();
+      if (/^(?:(?:WorkBuddy|星辰|Muse|Hark|ChatGPT|Claude|Gemini|DeepSeek|Grok|豆包|小豆|千问)?\s*已(?:处理|完成|运行|执行|思考)\s*\d+(?:\.\d+)?\s*(?:s|秒|ms|分钟|min)?|\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?|\d{1,2}:\d{2}(?::\d{2})?)$/i.test(s)) { statusBusy = true; if (!progressText) progressText = s; return ''; }
       // WorkBuddy 计费行「共消耗 0 积分Hy4 flash」不是正文：纯计费行判过程状态继续等正文，混在正文首尾时剥掉
       s = s.replace(/^(?:共消耗|本次消耗|已消耗|消耗|共计消耗|积分消耗)\s*\d+(?:\.\d+)?\s*积分[^\r\n]{0,40}\s*\r?\n+/i, '').trim();
       s = s.replace(/\r?\n\s*(?:共消耗|本次消耗|已消耗|消耗|共计消耗|积分消耗)\s*\d+(?:\.\d+)?\s*积分[^\r\n]{0,40}\s*$/i, '').trim();
       if (/^(?:(?:共消耗|本次消耗|已消耗|消耗|共计消耗|积分消耗)\s*\d+(?:\.\d+)?\s*积分[^\r\n]{0,40}|积分\s*[:：]?\s*\d+(?:\.\d+)?[^\r\n]{0,40})$/i.test(s)) { statusBusy = true; if (!progressText) progressText = s; return ''; }
       const leadStatusRe = /^(?:(?:Muse|Hark)\s*\r?\n+|(?:正在预热|预热中|空闲中|仍在发送中|发送中|正在搜索网页|正在联网搜索|正在搜索|搜索中|正在思考|思考中|读取中|解析中|处理中|生成中|正在[^\r\n。！？!?]{1,28}[。….]?|已(?:搜索|阅读|读取|检索|解析)[^\r\n]{0,20}[。….]?|Thinking[.\s]*|Searching[.\s]*|Reading[.\s]*|Thought(?:\s+process)?(?:\s+for)?\s*\d*(?:\.\d+)?\s*(?:s|sec|seconds?)?|已深度思考[^\r\n]{0,20}|深度思考已完成[^\r\n]{0,20}|思考了\s*\d+(?:\.\d+)?\s*(?:s|秒)|已(?:搜索|参考|引用|浏览|阅读)了?\s*\d+\s*(?:个|篇|条)?\s*(?:网页|来源|资料|结果)?|参考来源\s*[:：]?\s*\d*|显示思路|思考过程|DeepSearch)\s*\r?\n+)+/i;
       s = s.replace(leadStatusRe, '').trim();
-      const leadSpeakerRe = /^(?:(?:Gemini|ChatGPT|Claude|DeepSeek|Grok|Kimi|豆包|小豆|WorkBuddy|星辰|Today AI|Codex|Muse|Hark)\s*(?:说|said|says)\s*[:：]?\s*\r?\n+|(?:Gemini|ChatGPT|Claude|DeepSeek|Grok|Kimi|豆包|小豆|WorkBuddy|星辰|Today AI|Codex|Muse|Hark)\s*(?:说|said|says)\s*[:：]\s*)+/i;
+      const leadSpeakerRe = /^(?:(?:Gemini|ChatGPT|Claude|DeepSeek|Grok|Kimi|豆包|小豆|千问|WorkBuddy|星辰|Today AI|Codex|Muse|Hark)\s*(?:说|said|says)\s*[:：]?\s*\r?\n+|(?:Gemini|ChatGPT|Claude|DeepSeek|Grok|Kimi|豆包|小豆|千问|WorkBuddy|星辰|Today AI|Codex|Muse|Hark)\s*(?:说|said|says)\s*[:：]\s*)+/i;
       s = s.replace(leadSpeakerRe, '').trim();
-      if (/^(?:Gemini|ChatGPT|Claude|DeepSeek|Grok|Kimi|豆包|小豆|WorkBuddy|星辰|Today AI|Codex|Muse|Hark)\s*(?:说|said|says)\s*[:：]?$/i.test(s)) return '';
+      if (/^(?:Gemini|ChatGPT|Claude|DeepSeek|Grok|Kimi|豆包|小豆|千问|WorkBuddy|星辰|Today AI|Codex|Muse|Hark)\s*(?:说|said|says)\s*[:：]?$/i.test(s)) return '';
       const tailRe = /(?:(?:Muse|Hark)[ \t\r\n]+(?:正在[\u4e00-\u9fa5]{1,10}|[\u4e00-\u9fa5]{1,8}中|已连接|已阅读|消息|Thinking|Warming\s*up|Sending|Working|Searching|Researching|Replying|Retrieving|Loading|Idle|Connected)(?:[ \t\r\n]+消息)?)+$|(?:\r?\n|\s|^)(?:Muse|Hark|已连接|连接中|正在连接|正在预热|预热中|空闲中|仍在发送中|发送中|努力工作中|工作中|努力思考中|正在思考|思考中|正在搜索|正在搜索网页|搜索中|正在检索|检索中|正在回复|回复中|正在分析|分析中|正在查询|查询中|正在处理|处理中|正在生成|生成中|正在准备|准备中|加载中|待命中|消息|停止|发送|Sending|已阅读|给\s*Hark\s*发消息|附加文件|开始听写|添加附件|发送消息|留下心情|共享页面|更多选项|Go to Ideas|Customize your Feed|\d{1,2}:\d{2})$/i;
       for (let k = 0; k < 10; k++) {
         let next = s.replace(tailRe, '').trim();
@@ -12526,8 +12531,9 @@ impl SessionManager {
 
     // 按步骤顺序执行：第一步先做、做好（验收落定）才派第二步，
     // 后一步带上前面步骤的结果在其基础上发挥；不并行乱序。
-    // 单步失败有限重试后降级标注并继续下一步，不拖死全队。
+    // 单步失败重试后仍失败就停下报错，不拿失败内容派下一步/汇总/质检。
     let total_steps = subtasks.len();
+    let all_step_msg_ids: Vec<String> = subtasks.iter().map(|(_, id, _, _)| id.clone()).collect();
     let mut reports: Vec<String> = Vec::new();
     let mut acceptance_lines: Vec<String> = Vec::new();
     let mut prev_results: Vec<String> = Vec::new();
@@ -12619,10 +12625,43 @@ impl SessionManager {
       let verdict_label = match verdict {
         MemberReportVerdict::Pass => "通过",
         MemberReportVerdict::Weak => "待核实",
-        MemberReportVerdict::Fail => "缺失（已重试仍失败，降级）",
+        MemberReportVerdict::Fail => "失败（已停下）",
       };
       acceptance_lines.push(format!("- 第{step_no}步 {name}：{verdict_label}（{reason}）"));
-      let mut report_text = reply.unwrap_or_else(|| "（执行失败或无回复）".to_string());
+      if verdict == MemberReportVerdict::Fail {
+        // 顺序锁：上游失败停下，后面步骤不抢答、不汇总、不质检整合。
+        // 本步气泡保留后端已写的具体失败原因（未登录/不在对话窗/超时等），
+        // 只在它还是占位文本时才补短句；剩余步骤标已停下，不留排队假死。
+        {
+          let mut locked = self.inner.lock().await;
+          if let Some(group) = locked.store.group_chats.iter_mut().find(|g| g.id == group_id) {
+            for m in group.messages.iter_mut() {
+              if m.id == msg_id && (m.content.contains("执行失败或无回复") || m.status == GroupReplyStatus::Done) {
+                m.status = GroupReplyStatus::Error;
+                m.content = String::new();
+                if m.error.as_deref().unwrap_or("").is_empty() {
+                  m.error = Some("回复失败，点重试".to_string());
+                }
+              }
+              if all_step_msg_ids[step_no..].contains(&m.id)
+                && matches!(m.status, GroupReplyStatus::Queued | GroupReplyStatus::Sending)
+              {
+                m.status = GroupReplyStatus::Error;
+                m.content = String::new();
+                m.error = Some("上游失败，已停下".to_string());
+              }
+            }
+          }
+          locked.notice = Some(format!(
+            "第{step_no}步 @{name} 回复失败，已停下，点重试/跳过/换号"
+          ));
+          let _ = save_store_atomic(&locked.store_path, &locked.store);
+          let snap = Self::snapshot_from_locked(&locked);
+          self.emit_snapshot(&app, &snap);
+        }
+        return;
+      }
+      let mut report_text = reply.unwrap_or_default();
       // 闭环兜底：成员忘了 @ 时系统补上，最后一步也必须 @回派发任务的人
       // （队长），群里看得见、队长汇总也收得到，不靠成员自觉。
       let captain_mention = format!("@{captain_alias}");
@@ -15032,7 +15071,7 @@ impl SessionManager {
                   msg_id,
                   GroupReplyStatus::Error,
                   Some(String::new()),
-                  Some(Some("该成员已结束生成但未抓到回复正文，请重试或前往该账号页面查看".to_string())),
+                  Some(Some("已发送，没抓到回复正文，点同步回复".to_string())),
                   true,
                 )
                 .await;
@@ -15330,7 +15369,7 @@ impl SessionManager {
         GroupReplyStatus::Error,
         Some(String::new()),
         Some(Some(format!(
-          "等待回复超时（{} 秒）",
+          "已发送，等回复超时（{} 秒），点同步回复",
           GROUP_POLL_DEADLINE_SECS
         ))),
         true,
