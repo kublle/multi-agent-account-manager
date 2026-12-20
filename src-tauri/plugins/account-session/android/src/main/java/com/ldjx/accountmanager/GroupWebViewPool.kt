@@ -51,7 +51,11 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
     private const val BG_MAX_WIDTH_PX = 1080
     private const val BG_MAX_HEIGHT_PX = 1920
 
-    private class Entry(val view: WebView, val providerId: String) {
+    private class Entry(
+        val view: WebView,
+        val providerId: String,
+        val poolKey: String,
+    ) {
         @Volatile var lastUsedMs: Long = SystemClock.elapsedRealtime()
         @Volatile var pageReady: Boolean = false
         @Volatile var loading: Boolean = false
@@ -60,12 +64,23 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
         @Volatile var autoApprove: Boolean = false
         val lock = Semaphore(1)
         @Volatile var busy: Boolean = false
+        // 在途保护（WorkBuddy/星辰连不上修复）：发送成功到轮询落定整轮
+        // 标记，busy 只覆盖单次 eval、发送与轮询之间有空窗，池淘汰/内存
+        // 回收曾把等回复的页当空闲页销毁，任务上下文随之丢失。
+        @Volatile var inFlightUntilMs: Long = 0L
+        @Volatile var lastUrl: String? = null
+        fun inFlight(): Boolean =
+            SystemClock.elapsedRealtime() < inFlightUntilMs
         @Volatile var pendingRelease: Boolean = false
+        @Volatile var activeEvalLatch: java.util.concurrent.CountDownLatch? = null
         @Volatile var idleRunnable: Runnable? = null
         val destroyed = java.util.concurrent.atomic.AtomicBoolean(false)
     }
 
     private val pool = ConcurrentHashMap<String, Entry>()
+    // 渲染进程被系统回收时记住在途会话 URL：下一轮 poll 重建 WebView 后
+    // 回到原任务页抓回复，而不是只回平台入口页导致锚点丢失。
+    private val recoverUrlByKey = ConcurrentHashMap<String, String>()
     // 鸿蒙兼容模式：共享 Cookie jar 下群聊串行执行，切换账号时换保险库，
     // 保证同平台多账号不串号（代价是不能真并行）。
     private val compatLock = Semaphore(1)
@@ -92,7 +107,7 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
         entry.pendingRelease = true
         entry.idleRunnable?.let { idleHandler.removeCallbacks(it) }
         entry.idleRunnable = null
-        if (!entry.busy || attempt >= 30) {
+        if ((!entry.busy && !entry.inFlight()) || attempt >= 30) {
             mainHandler.post { destroyEntry(entry) }
             return
         }
@@ -135,7 +150,7 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
             override fun run() {
                 if (entry.destroyed.get() || entry.pendingRelease) return
                 val idleMs = SystemClock.elapsedRealtime() - entry.lastUsedMs
-                if (entry.busy || idleMs < IDLE_TIMEOUT_MS) {
+                if (entry.busy || entry.inFlight() || idleMs < IDLE_TIMEOUT_MS) {
                     // 还在忙/刚用过：顺延到真正空闲满 5 分钟再判。
                     idleHandler.postDelayed(this, (IDLE_TIMEOUT_MS - idleMs).coerceIn(1_000L, IDLE_TIMEOUT_MS))
                     return
@@ -169,7 +184,7 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
         CrashLog.log("GroupWebViewPool trimMemory level=$level pool=${pool.size}")
         val now = SystemClock.elapsedRealtime()
         for ((k, entry) in pool.entries.toList()) {
-            val idle = !entry.busy && now - entry.lastUsedMs > 10_000L
+            val idle = !entry.busy && !entry.inFlight() && now - entry.lastUsedMs > 10_000L
             if (idle && pool.remove(k, entry)) {
                 mainHandler.post { destroyEntry(entry) }
             }
@@ -180,9 +195,11 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
         val now = SystemClock.elapsedRealtime()
         val sorted = pool.entries.sortedBy { it.value.lastUsedMs }
         for ((k, entry) in sorted) {
-            if (k == keepKey || entry.busy) continue
+            // 在途页绝不淘汰，哪怕池暂时超上限：拆掉等回复的页等于丢任务。
+            if (k == keepKey || entry.busy || entry.inFlight()) continue
             if (pool.size <= MAX_POOL && now - entry.lastUsedMs < IDLE_TIMEOUT_MS) break
             if (pool.remove(k, entry)) {
+                CrashLog.log("GroupWebViewPool trim evict $k url=${entry.lastUrl}")
                 mainHandler.post { destroyEntry(entry) }
             }
         }
@@ -267,8 +284,11 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                 }
             }
             val k = key(providerId, uuid)
+            pool[k]?.let { stale ->
+                if (stale.destroyed.get()) pool.remove(k, stale)
+            }
             val entry = pool[k] ?: run {
-                val created = createEntry(activity, providerId, uuid)
+                val created = createEntry(activity, providerId, uuid, k)
                 if (created == null) {
                     callback(null, null, "创建后台 WebView 失败，请重试")
                     return@execute
@@ -286,6 +306,16 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                 return@execute
             }
             entry.busy = true
+            // 发送脚本（含 __maamGroupJobs 且非轮询标记）起整轮保护 200 秒
+            // （覆盖 Rust 侧 180 秒轮询 deadline）；轮询/同步抓取续期，
+            // 落定（done/error/needs_auth）或发送失败时解除。
+            val isPollScript = script.contains("/*__maamGroupPoll__*/")
+            val isSendScript = script.contains("__maamGroupJobs") && !isPollScript
+            // 渲染进程回收后新建的页 inFlight 为空，poll 本身就是在途轮次，
+            // 必须重新建立整轮保护，后续恢复 sync 才能续期不被池淘汰。
+            if (isSendScript || isPollScript || entry.inFlight()) {
+                entry.inFlightUntilMs = SystemClock.elapsedRealtime() + 200_000L
+            }
             try {
                 entry.allowedHosts = allowedHosts
                 entry.autoApprove = autoApprove
@@ -308,11 +338,17 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                 // 页面若已刷新，poll 脚本自己会报任务上下文丢失。
                 val isPoll = script.contains("/*__maamGroupPoll__*/")
                 val evalStartedAt = SystemClock.elapsedRealtime()
-                val readyError = if (isPoll) {
+                val recoverUrl = recoverUrlByKey[k]
+                val effectiveEntryUrl = if (!recoverUrl.isNullOrBlank()) recoverUrl else entryUrl
+                val readyError = if (isPoll && recoverUrl.isNullOrBlank()) {
                     null
                 } else {
-                    // 预留 5 秒给发送脚本本身，避免 ensure 吃满预算后桥超时竞态
-                    ensurePageReady(activity, entry, entryUrl, allowedHosts, (timeoutMs - 5_000L).coerceAtLeast(5_000L))
+                    // 预留 5 秒给发送脚本本身，避免 ensure 吃满预算后桥超时竞态。
+                    // 渲染进程回收后的 poll 也要先回原会话页，再执行恢复抓取。
+                    ensurePageReady(activity, entry, effectiveEntryUrl, allowedHosts, (timeoutMs - 5_000L).coerceAtLeast(5_000L))
+                }
+                if (readyError == null && !recoverUrl.isNullOrBlank()) {
+                    recoverUrlByKey.remove(k, recoverUrl)
                 }
                 if (readyError != null) {
                     callback(null, currentUrl(entry), readyError)
@@ -322,6 +358,16 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                 val scriptBudgetMs = (timeoutMs - (SystemClock.elapsedRealtime() - evalStartedAt)).coerceIn(3_000L, timeoutMs)
                 val result = evalOnMain(entry, wrapped, scriptBudgetMs)
                 entry.lastUsedMs = SystemClock.elapsedRealtime()
+                if (result != null) {
+                    val terminal = result.contains("\"state\":\"done\"") ||
+                        result.contains("\"state\":\"error\"") ||
+                        result.contains("\"state\":\"needs_auth\"") ||
+                        (isSendScript && result.contains("\"ok\":false"))
+                    // 上下文丢失后 Rust 还在恢复轮询抓回复，保护不能解除。
+                    if (terminal && !result.contains("任务上下文已丢失")) {
+                        entry.inFlightUntilMs = 0L
+                    }
+                }
                 // poll 高频执行：不刷 cookie、不查 currentUrl（主线程 latch），
                 // 发送/落定/销毁时仍 flush，登录持久化不受影响。
                 if (!isPoll) {
@@ -346,7 +392,7 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                 if (!script.contains("/*__maamGroupPoll__*/")) {
                     mainHandler.post { flushCookies(entry.view) }
                 }
-                if (entry.pendingRelease) {
+                if (entry.pendingRelease && !entry.inFlight()) {
                     pool.remove(k, entry)
                     mainHandler.post { destroyEntry(entry) }
                 } else {
@@ -392,7 +438,7 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createEntry(activity: Activity, providerId: String, uuid: String): Entry? {
+    private fun createEntry(activity: Activity, providerId: String, uuid: String, poolKey: String): Entry? {
         // 兼容模式：共享资料后台页照常创建（同平台多账号串号已在管理页明示）。
         val latch = java.util.concurrent.CountDownLatch(1)
         var created: Entry? = null
@@ -473,6 +519,13 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                         // 新建 WebView 的空白页 finished 若误报 pageReady，
                         // ensure 会提前放行，发送脚本在 blank 页报找不到输入框。
                         if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
+                            val e0 = entryRef[0]
+                            if (e0 != null && e0.inFlight() && e0.lastUrl != null && e0.lastUrl != url) {
+                                CrashLog.log(
+                                    "GroupWebView navDuringFlight provider=${e0.providerId} from=${e0.lastUrl} to=$url"
+                                )
+                            }
+                            e0?.lastUrl = url
                             entryRef[0]?.loading = true
                             entryRef[0]?.loadStartedAtMs = SystemClock.elapsedRealtime()
                             entryRef[0]?.pageReady = false
@@ -511,16 +564,29 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                         view: WebView,
                         detail: RenderProcessGoneDetail,
                     ): Boolean {
-                        CrashLog.log("GroupWebView renderProcessGone crashed=${detail.didCrash()}")
+                        CrashLog.log(
+                            "GroupWebView renderProcessGone crashed=${detail.didCrash()} " +
+                                "provider=${entryRef[0]?.providerId} url=${entryRef[0]?.lastUrl} " +
+                                "inFlight=${entryRef[0]?.inFlight()}"
+                        )
                         val e = entryRef[0]
                         if (e != null) {
+                            val url = e.lastUrl
+                            if (e.inFlight() && !url.isNullOrBlank() &&
+                                (url.startsWith("http://") || url.startsWith("https://"))
+                            ) {
+                                recoverUrlByKey[e.poolKey] = url
+                            }
                             pool.entries.removeIf { it.value === e }
+                            // 立刻唤醒正在等 evaluateJavascript 的 eval，
+                            // 不让它白等满 15/45 秒超时才开始恢复。
+                            e.activeEvalLatch?.countDown()
                             destroyEntry(e)
                         }
                         return true
                     }
                 }
-                val entry = Entry(wv, providerId)
+                val entry = Entry(wv, providerId, poolKey)
                 entryRef[0] = entry
                 attach(activity, wv)
                 if (cancelled.get()) {
@@ -616,7 +682,7 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                     val probe = evalOnMain(
                         entry,
                         "(function(){try{if(location.protocol!=='http:'&&location.protocol!=='https:')return 'blank';" +
-                            "var els=document.querySelectorAll('textarea,[contenteditable=\"true\"],[role=\"textbox\"],input[type=\"password\"],input[type=\"email\"],input[type=\"tel\"],input[autocomplete=\"one-time-code\"]');" +
+                            "var els=document.querySelectorAll('textarea,[contenteditable=\"true\"],[contenteditable=\"\"],[role=\"textbox\"],input[placeholder*=\"问\"],input[placeholder*=\"聊\"],input[placeholder*=\"输入\"],input[placeholder*=\"消息\"],input[type=\"password\"],input[type=\"email\"],input[type=\"tel\"],input[autocomplete=\"one-time-code\"]');" +
                             "for(var i=0;i<els.length;i++){var r=els[i].getBoundingClientRect();" +
                             "if(r.width>40&&r.height>12)return 'ui';}" +
                             "return document.readyState==='complete'?'complete':'loading';}catch(e){return 'err';}})()",
@@ -661,6 +727,7 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
 
     private fun evalOnMain(entry: Entry, script: String, timeoutMs: Long): String? {
         val latch = java.util.concurrent.CountDownLatch(1)
+        entry.activeEvalLatch = latch
         var result: String? = null
         mainHandler.post {
             try {
@@ -673,6 +740,7 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
             }
         }
         val ok = latch.await(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+        if (entry.activeEvalLatch === latch) entry.activeEvalLatch = null
         return if (ok) result else null
     }
 

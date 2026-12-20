@@ -2469,6 +2469,30 @@ fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_text: &
       return JSON.stringify({ ok: false, status: 'needs_auth', error: '检测到页面授权确认，请前往该账号页面点击允许' });
     }
 
+    // 通用遮挡自救：Cookie/隐私/公告/更新提示常盖住输入框或让 SPA 停在
+    // 落地态。只关文案明确的非授权弹窗，授权/登录/付费确认绝不自动点。
+    try {
+      const noticeBoxes = Array.from(document.querySelectorAll(
+        '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, ' +
+        '[class*="cookie" i], [class*="consent" i], [class*="notice" i], [class*="announcement" i]'
+      )).filter((box) => isVisibleEl(box, 120, 48));
+      for (const box of noticeBoxes) {
+        const boxTxt = (box.innerText || '').trim();
+        if (!/cookie|隐私|公告|通知|更新日志|版本更新|使用提示|温馨提示/i.test(boxTxt)) continue;
+        if (/授权|登录|支付|付款|订阅|开通|购买|验证码/i.test(boxTxt)) continue;
+        const btns = Array.from(box.querySelectorAll('button, [role="button"]'));
+        const hit = btns.find((b) => {
+          if (!isVisibleEl(b, 20, 16) || b.disabled) return false;
+          const label = ((b.innerText || b.getAttribute('aria-label') || '') + '').trim();
+          return /^(知道了|我知道了|关闭|稍后再说|以后再说|接受所有|接受全部|同意并继续|Accept all|Accept cookies|Got it|Close)$/i.test(label);
+        });
+        if (hit) {
+          hit.click();
+          return JSON.stringify({ ok: false, status: 'page_loading', error: '正在关闭页面提示…' });
+        }
+      }
+    } catch (_) {}
+
     const loginInputs = document.querySelectorAll('input[type="password"], input[type="email"]');
     let hasLoginForm = false;
     for (const inp of loginInputs) {
@@ -2517,7 +2541,14 @@ fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_text: &
     }
 
     if (!composer) {
-      const rawComposers = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]'));
+      // Today 等平台输入框可能是普通 input / contenteditable 空值 / 折叠激活区：
+      // 扩探测（placeholder 含问/聊/输入/消息的 input、任意 contenteditable），
+      // 仍排除搜索/登录类（isUsableComposer 已过滤 search/password/email）。
+      const rawComposers = Array.from(document.querySelectorAll(
+        'textarea, [contenteditable="true"], [contenteditable=""], [role="textbox"], ' +
+        'input[placeholder*="问"], input[placeholder*="聊"], input[placeholder*="输入"], ' +
+        'input[placeholder*="消息"], input[placeholder*="message" i], input[placeholder*="ask" i]'
+      ));
       const candidates = rawComposers.filter((el) => isUsableComposer(el) && isVisibleEl(el, 40, 12));
       candidates.sort((a, b) => {
         const score = (el) => {
@@ -2559,6 +2590,52 @@ fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_text: &
       if (location.protocol !== 'http:' && location.protocol !== 'https:') {
         return JSON.stringify({ ok: false, status: 'page_loading', error: '账号页面还在加载，请稍后重试' });
       }
+      // 自救（Today 卡 /today 落地页教训，推广到全部平台）：找不到输入框
+      // 先点新建对话/开始聊天入口，或跳适配器新会话页，再让 Rust 重试；
+      // sessionStorage 记时防跳转后 guard 丢失导致死循环，30 秒内只救一次。
+      // 已在明确会话页时不跳走上下文；工作台/任务/项目/历史等非会话页
+      // 以及其它非会话路径都可自救，避免各平台停在不同落地页就连不上。
+      try {
+        const rescueKey = '__maamNoComposerRescueAt';
+        const lastRescue = Number(sessionStorage.getItem(rescueKey) || 0);
+        const threadPats = Array.isArray(adapter.threadUrlPatterns)
+          ? adapter.threadUrlPatterns.map((p) => String(p || '').toLowerCase()).filter(Boolean)
+          : [];
+        const exactEntry = /^\/(today|app|home|chat|agent|teleagent)?\/?$/.test(path);
+        const inThread = !exactEntry && threadPats.some((p) => path.includes(p));
+        const landingish = host.includes('todayai.cn')
+          || exactEntry
+          || /^\/(workspace|dashboard|console|tasks?|projects?|history|agents?|bots?|tools?|discover|explore)\/?$/.test(path)
+          || (!inThread && Boolean(adapter.newChatUrl));
+        if (landingish && (!lastRescue || Date.now() - lastRescue > 30000)) {
+          sessionStorage.setItem(rescueKey, String(Date.now()));
+          const clickSels = Array.isArray(adapter.newChatSelectors) ? adapter.newChatSelectors : [];
+          for (const sel of clickSels) {
+            if (!sel) continue;
+            let els = [];
+            try { els = Array.from(document.querySelectorAll(sel)); } catch (_) { continue; }
+            const hit = els.find((el) => isVisibleEl(el, 24, 16));
+            if (hit) { hit.click(); return JSON.stringify({ ok: false, status: 'page_loading', error: '正在打开新对话…' }); }
+          }
+          const starters = Array.from(document.querySelectorAll('button, a, [role="button"]'))
+            .filter((el) => isVisibleEl(el, 24, 16))
+            .filter((el) => /^(新对话|新建对话|开始聊天|开始对话|去聊天|立即聊天|New chat|Start chat)$/i.test((el.innerText || el.getAttribute('aria-label') || '').trim()));
+          if (starters.length > 0) {
+            starters[0].click();
+            return JSON.stringify({ ok: false, status: 'page_loading', error: '正在打开新对话…' });
+          }
+          const newUrl = adapter.newChatUrl || '';
+          if (newUrl && location.href.split('#')[0] !== newUrl) {
+            location.href = newUrl;
+            return JSON.stringify({ ok: false, status: 'page_loading', error: '正在打开新对话…' });
+          }
+          if (newUrl) {
+            // 已在入口页但 SPA 卡住没渲染输入框：30 秒 guard 内只重载一次。
+            location.reload();
+            return JSON.stringify({ ok: false, status: 'page_loading', error: '正在重新加载会话页…' });
+          }
+        }
+      } catch (_) {}
       return JSON.stringify({ ok: false, status: 'no_composer', error: '当前页面未找到聊天输入框（' + host + path + ' ' + (document.title || '').slice(0, 40) + '），请切换至该账号会话页检查' });
     }
 
@@ -2779,6 +2856,22 @@ fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_text: &
       }
     } catch (_) {}
     window.__maamGroupJobs[jobId] = jobRec;
+    // 跨页面跳转保留最小任务元数据：window job 会随刷新丢失，但同源
+    // sessionStorage 还在。submitted 只在真正点击/回车前置 true，恢复时
+    // 才能区分「已发出等回复」与「还没发出可安全重发」，避免重复发送。
+    const jobMetaKey = '__maamGroupJobMeta:' + jobId;
+    const writeJobMeta = (submitted) => {
+      try {
+        sessionStorage.setItem(jobMetaKey, JSON.stringify({
+          startedAt: jobRec.startedAt,
+          promptNeedle,
+          promptHead,
+          submitted: Boolean(submitted),
+        }));
+      } catch (_) {}
+    };
+    jobRec.writeJobMeta = writeJobMeta;
+    writeJobMeta(false);
 
     composer.focus();
     if (composer.tagName === 'TEXTAREA' || composer.tagName === 'INPUT') {
@@ -2904,6 +2997,7 @@ fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_text: &
         if (submitClicked) return;
         if (adapter.preferEnterSubmit && attempt === 0) {
           submitClicked = true;
+          writeJobMeta(true);
           dispatchEnter();
           setTimeout(() => {
             try {
@@ -2920,6 +3014,7 @@ fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_text: &
         const sendBtn = findSendBtn(attempt >= 4);
         if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute('aria-disabled') !== 'true') {
           submitClicked = true;
+          writeJobMeta(true);
           composer.focus();
           sendBtn.click();
           setTimeout(() => {
@@ -2938,6 +3033,7 @@ fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_text: &
           return;
         }
         submitClicked = true;
+        writeJobMeta(true);
         dispatchEnter();
       } catch (_) {}
     };
@@ -2967,7 +3063,22 @@ fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> String {
     const jobId = __JOB_ID__;
     const job = window.__maamGroupJobs && window.__maamGroupJobs[jobId];
     if (!job) {
-      return JSON.stringify({ state: 'error', text: '', error: '页面已刷新或任务上下文已丢失' });
+      let submitted = true;
+      let startedAt = 0;
+      try {
+        const meta = JSON.parse(sessionStorage.getItem('__maamGroupJobMeta:' + jobId) || 'null');
+        if (meta && typeof meta === 'object') {
+          submitted = meta.submitted !== false;
+          startedAt = Number(meta.startedAt || 0);
+        }
+      } catch (_) {}
+      return JSON.stringify({
+        state: 'error',
+        text: '',
+        error: '页面已刷新或任务上下文已丢失',
+        submitted,
+        startedAt,
+      });
     }
 
     const isVisibleEl = (el, minW = 16, minH = 12) => {
@@ -3629,6 +3740,7 @@ fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> String {
         try { job.observer.disconnect(); } catch (_) {}
       }
       delete window.__maamGroupJobs[jobId];
+      try { sessionStorage.removeItem('__maamGroupJobMeta:' + jobId); } catch (_) {}
     };
 
     if (statusBusy) {
@@ -3943,6 +4055,8 @@ fn build_group_sync_latest_js(adapter: &SiteAdapterConfig, raw_user_content: &st
         || /^(?:内容由\s*AI\s*生成|AI\s*生成[，,].*|本回答由\s*AI\s*生成.*|仅供参考[，,。].*)$/i.test(l)
       );
     };
+    let statusBusy = false;
+    let progressText = '';
     const escRe = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const cleanChrome = (txt) => {
       let s = (txt || '')
@@ -4160,9 +4274,32 @@ fn build_group_sync_latest_js(adapter: &SiteAdapterConfig, raw_user_content: &st
       }
     }
 
+    let generating = statusBusy;
+    if (!generating) {
+      const stopSels = Array.isArray(adapter.stopButtonSelectors)
+        ? adapter.stopButtonSelectors.filter(Boolean)
+        : [];
+      const stopSelector = (stopSels.length ? stopSels.join(', ') + ', ' : '')
+        + 'button[aria-label*="Stop" i], button[aria-label*="停止"], button[data-testid*="stop" i], [aria-busy="true"]';
+      try {
+        generating = Array.from(document.querySelectorAll(stopSelector))
+          .some((el) => isVisibleEl(el, 12, 12) && !el.disabled
+            && el.getAttribute('aria-disabled') !== 'true'
+            && !(el.closest && el.closest('nav, aside, header')));
+      } catch (_) {}
+    }
+    if (!generating) {
+      const bodyTxt = (document.body && document.body.innerText) || '';
+      generating = /(?:正在生成|生成中|正在处理|处理中|任务执行中|正在思考|思考中|努力工作中|Working|Generating|Thinking)[….\s]*(?:\n|$)/i.test(bodyTxt);
+    }
     return JSON.stringify({
       ok: Boolean(text),
       text: text || '',
+      // anchored=在页面里找到了本轮用户消息锚点，text 才是本轮回复；
+      // 未锚定时 text 可能是上一轮旧回复，恢复轮询不得采信。
+      anchored: Boolean(userTurnBox),
+      generating,
+      progress: progressText || '',
       error: text ? '' : '未在当前页面检测到可同步的助手回复',
     });
   } catch (err) {
@@ -14791,10 +14928,12 @@ impl SessionManager {
     let mut poll_tick = 0usize;
     let mut unchanged_ticks = 0usize;
     let mut eval_fail_streak = 0usize;
+    let mut resend_after_context_loss_count = 0usize;
+    let mut last_context_resend_at: Option<std::time::Instant> = None;
     // 自适应轮询：首轮 180ms 抢首字，文本在变 400ms，久无变化退到 1100ms
     // 减少长思考时重型 DOM 脚本对主线程的占用；eval 连续失败（页面挂起/
     // 跳转中）按 700→1400ms 退避，不高频打挂起页面。总时长按 deadline 算。
-    while std::time::Instant::now() < turn_deadline {
+    'poll: while std::time::Instant::now() < turn_deadline {
       let poll_wait_ms = if poll_tick == 0 {
         180
       } else if eval_fail_streak >= 3 {
@@ -14846,13 +14985,60 @@ impl SessionManager {
         .filter(|s| !s.is_empty());
       match state {
         "done" => {
-          let final_text = if !text.is_empty() {
+          let mut final_text = if !text.is_empty() {
             text
           } else if !last_transient {
-            last_text
+            last_text.clone()
           } else {
             String::new()
           };
+          if final_text.trim().is_empty() {
+            // 空 Done 会让顺序锁误以为已回复并继续派单。先短暂同步锚定
+            // 本轮的页面回复，仍为空则明确报错，可重试/跳过，不冒充成功。
+            let sync_js = build_group_sync_latest_js(&adapter, raw_user_content);
+            let sync_deadline = std::time::Instant::now()
+              + std::time::Duration::from_secs(10);
+            while std::time::Instant::now() < sync_deadline
+              && std::time::Instant::now() < turn_deadline
+            {
+              let remaining_ms = turn_deadline
+                .saturating_duration_since(std::time::Instant::now())
+                .as_millis() as u64;
+              if remaining_ms == 0 {
+                break;
+              }
+              if let Ok(resp) = eval(sync_js.clone(), remaining_ms.min(15_000)).await {
+                if let Some(sync_res) = parse(&resp.result) {
+                  let anchored = sync_res
+                    .get("anchored")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                  let sync_text = Self::clean_extracted_reply_text(
+                    sync_res.get("text").and_then(|v| v.as_str()).unwrap_or(""),
+                  );
+                  if anchored && !sync_text.trim().is_empty() {
+                    final_text = sync_text;
+                    break;
+                  }
+                }
+              }
+              tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+            }
+            if final_text.trim().is_empty() {
+              self
+                .update_group_message_state(
+                  app,
+                  group_id,
+                  msg_id,
+                  GroupReplyStatus::Error,
+                  Some(String::new()),
+                  Some(Some("该成员已结束生成但未抓到回复正文，请重试或前往该账号页面查看".to_string())),
+                  true,
+                )
+                .await;
+              return None;
+            }
+          }
           self
             .update_group_message_state(
               app,
@@ -14890,36 +15076,171 @@ impl SessionManager {
           return None;
         }
         "error" | "stalled_retry" => {
-          // 页面刷新/跳转会丢失轮询任务上下文，但回复可能已在页面里：
-          // 先尝试从页面同步最新回复，抓到就算完成，避免误报失败。
+          // 页面刷新/跳转会丢失轮询任务上下文（WorkBuddy/星辰提交后建任务
+          // 跳转是常态），但消息已发出、回复多半还在生成：旧逻辑只同步抓
+          // 一次就判死，是「总是连不上」主因。改为恢复轮询：在本轮 deadline
+          // 内反复同步最新回复，只采信锚定本轮用户消息的文本（防抓到上一轮
+          // 旧回复），文本稳定后才落定，超时才报错。
           if err_opt
             .as_deref()
             .is_some_and(|e| e.contains("任务上下文已丢失"))
           {
             let sync_js = build_group_sync_latest_js(&adapter, raw_user_content);
-            if let Ok(resp) = eval(sync_js, 15_000).await {
-              if let Some(sync_res) = parse(&resp.result) {
-                let sync_text = Self::clean_extracted_reply_text(
-                  sync_res.get("text").and_then(|v| v.as_str()).unwrap_or(""),
-                );
-                if !sync_text.trim().is_empty() {
-                  self
-                    .update_group_message_state(
-                      app,
-                      group_id,
-                      msg_id,
-                      GroupReplyStatus::Done,
-                      Some(sync_text.clone()),
-                      Some(None),
-                      true,
-                    )
-                    .await;
-                  self
-                    .apply_group_turn_auth_state(app, member_key, AuthState::Authenticated)
-                    .await;
-                  return Some(sync_text);
+            let stable_need = std::time::Duration::from_millis(if adapter.async_agent {
+              6_000
+            } else {
+              3_000
+            });
+            let submitted = res
+              .get("submitted")
+              .and_then(|v| v.as_bool())
+              .unwrap_or(true);
+            let recovery_started = std::time::Instant::now();
+            let mut recovered = String::new();
+            let mut recovered_norm = String::new();
+            let mut stable_since: Option<std::time::Instant> = None;
+            let mut saw_anchor = false;
+            while std::time::Instant::now() < turn_deadline {
+              let remaining_ms = turn_deadline
+                .saturating_duration_since(std::time::Instant::now())
+                .as_millis() as u64;
+              if remaining_ms == 0 {
+                break;
+              }
+              let mut sync_wait_ms = 1_500u64;
+              if let Ok(resp) = eval(sync_js.clone(), remaining_ms.min(15_000)).await {
+                if let Some(sync_res) = parse(&resp.result) {
+                  let anchored = sync_res
+                    .get("anchored")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                  let generating = sync_res
+                    .get("generating")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                  if anchored {
+                    saw_anchor = true;
+                  }
+                  let sync_text = Self::clean_extracted_reply_text(
+                    sync_res.get("text").and_then(|v| v.as_str()).unwrap_or(""),
+                  );
+                  if anchored && !sync_text.trim().is_empty() {
+                    // 稳定比较剔除计时/状态行，避免「已处理 25s」每秒变化
+                    // 让恢复永远不落定；上屏仍用原文。
+                    let sync_norm = sync_text
+                      .lines()
+                      .map(|l| l.trim())
+                      .filter(|l| {
+                        !l.is_empty()
+                          && !l.starts_with("已处理")
+                          && !l.starts_with("已完成")
+                          && !l.starts_with("已运行")
+                          && !l.starts_with("已执行")
+                          && !l.starts_with("已思考")
+                          && !l.starts_with("共消耗")
+                          && !l.starts_with("本次消耗")
+                          && !l.starts_with("已消耗")
+                      })
+                      .collect::<Vec<_>>()
+                      .join("\n");
+                    if sync_norm != recovered_norm {
+                      recovered = sync_text;
+                      recovered_norm = sync_norm;
+                      stable_since = Some(std::time::Instant::now());
+                      sync_wait_ms = 900;
+                      self
+                        .update_group_message_state(
+                          app,
+                          group_id,
+                          msg_id,
+                          GroupReplyStatus::Streaming,
+                          Some(recovered.clone()),
+                          None,
+                          false,
+                        )
+                        .await;
+                    } else if generating {
+                      // 平台仍在生成时正文暂时不变也不能误判完成。
+                      stable_since = Some(std::time::Instant::now());
+                      sync_wait_ms = 900;
+                    } else if stable_since
+                      .is_some_and(|t| t.elapsed() >= stable_need)
+                    {
+                      self
+                        .update_group_message_state(
+                          app,
+                          group_id,
+                          msg_id,
+                          GroupReplyStatus::Done,
+                          Some(recovered.clone()),
+                          Some(None),
+                          true,
+                        )
+                        .await;
+                      self
+                        .apply_group_turn_auth_state(
+                          app,
+                          member_key,
+                          AuthState::Authenticated,
+                        )
+                        .await;
+                      return Some(recovered);
+                    }
+                  }
                 }
               }
+              // 页面在真正提交前跳转/刷新：元数据 submitted=false 且宽限期
+              // 内页面始终没有本轮锚点，说明消息没发出去。只安全重发一次，
+              // 已提交或已锚定绝不重发，避免重复提问和重复扣费。
+              if !submitted
+                && resend_after_context_loss_count < 3
+                && !saw_anchor
+                && recovered.trim().is_empty()
+                && recovery_started.elapsed() >= std::time::Duration::from_secs(6)
+                && last_context_resend_at
+                  .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(6))
+              {
+                resend_after_context_loss_count += 1;
+                last_context_resend_at = Some(std::time::Instant::now());
+                let remaining_ms = turn_deadline
+                  .saturating_duration_since(std::time::Instant::now())
+                  .as_millis() as u64;
+                if remaining_ms > 0 {
+                  if let Ok(resp) = eval(send_js.clone(), remaining_ms.min(45_000)).await {
+                    if let Some(v) = parse(&resp.result) {
+                      if v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
+                        poll_tick = 0;
+                        unchanged_ticks = 0;
+                        eval_fail_streak = 0;
+                        continue 'poll;
+                      }
+                    }
+                  }
+                }
+              }
+              let remaining = turn_deadline
+                .saturating_duration_since(std::time::Instant::now());
+              tokio::time::sleep(
+                remaining.min(std::time::Duration::from_millis(sync_wait_ms)),
+              )
+              .await;
+            }
+            if !recovered.trim().is_empty() {
+              self
+                .update_group_message_state(
+                  app,
+                  group_id,
+                  msg_id,
+                  GroupReplyStatus::Done,
+                  Some(recovered.clone()),
+                  Some(None),
+                  true,
+                )
+                .await;
+              self
+                .apply_group_turn_auth_state(app, member_key, AuthState::Authenticated)
+                .await;
+              return Some(recovered);
             }
           }
           self
