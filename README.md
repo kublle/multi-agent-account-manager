@@ -1,3 +1,11 @@
+# 智群（ZhiQun）
+
+## 版权声明
+
+智群（ZhiQun）由 Devil（GitHub: kublle）维护，智群的改动与新增功能版权归 Devil 所有。本项目上游为「叠号」多智能体账号管理器，上游部分遵循 Apache License 2.0，保留原作者版权与许可声明。再分发须保留随附的 `NOTICE` 与 `LICENSE` 文件。详见 [NOTICE](NOTICE)。
+
+---
+
 # 叠号（Multi-Agent Account Manager）
 
 [![LINUX DO](https://img.shields.io/badge/Community-LINUX%20DO-0064e0?style=flat-square)](https://linux.do/)

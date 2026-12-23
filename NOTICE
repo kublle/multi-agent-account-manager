@@ -1,0 +1,13 @@
+智群（ZhiQun）
+Copyright (c) 2026 Devil (GitHub: kublle)
+
+智群（ZhiQun）由 Devil（GitHub: kublle）维护。智群的改动与新增功能
+（包括但不限于群聊多智能体协作、平台接入、账号安全与防风控、应用内更新等）
+版权归 Devil 所有。
+
+本项目上游为「叠号」多智能体账号管理器（Multi-Agent Account Manager），
+上游部分遵循 Apache License 2.0，保留原作者的版权与许可声明，
+详见随附的 LICENSE 文件。
+
+再分发本项目（包括源代码与二进制形式）时，须保留本 NOTICE 文件
+与 LICENSE 文件，不得删除或篡改其中的版权与许可声明。
