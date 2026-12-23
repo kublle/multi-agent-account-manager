@@ -14011,9 +14011,23 @@ impl SessionManager {
     Ok(ResolvedMemberTransport::WebView { key: key.clone() })
   }
 
+  /// 旧历史整段抓取识别：正文以日期时间行开头且含至少两条日期行，
+  /// 是页面历史消息被整段抓回（鸿蒙串号/恢复抓取），不是本轮新回复。
+  fn is_stale_history_dump(raw: &str) -> bool {
+    let lines: Vec<&str> = raw.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    if lines.len() < 3 { return false; }
+    let is_date_header = |l: &str| -> bool {
+      // 12月21日 9:18 / 2026-12-21 09:18 / 2026/12/21 9:18
+      let cn = l.contains('月') && l.contains('日') && l.contains(':');
+      let iso = l.len() >= 14 && l.as_bytes().get(4).is_some_and(|b| *b == b'-' || *b == b'/') && l.contains(':');
+      (cn || iso) && l.chars().count() <= 20
+    };
+    is_date_header(lines[0]) && lines.iter().filter(|l| is_date_header(l)).count() >= 2
+  }
+
   fn sanitize_history_assistant_text(raw: &str) -> Option<String> {
     let mut s = raw.trim();
-    if s.is_empty() {
+    if s.is_empty() || Self::is_stale_history_dump(s) {
       return None;
     }
     for prefix in [
@@ -15031,6 +15045,12 @@ impl SessionManager {
           } else {
             String::new()
           };
+          if Self::is_stale_history_dump(&final_text) {
+            // 抓到旧历史整段（日期对不上）绝不贴回群里充数，明确报错。
+            self.update_group_message_state(app, group_id, msg_id, GroupReplyStatus::Error,
+              Some(String::new()), Some(Some("抓到旧历史消息已拦截，未贴回群里，请重试".to_string())), true).await;
+            return None;
+          }
           if final_text.trim().is_empty() {
             // 空 Done 会让顺序锁误以为已回复并继续派单。先短暂同步锚定
             // 本轮的页面回复，仍为空则明确报错，可重试/跳过，不冒充成功。
@@ -15055,7 +15075,7 @@ impl SessionManager {
                   let sync_text = Self::clean_extracted_reply_text(
                     sync_res.get("text").and_then(|v| v.as_str()).unwrap_or(""),
                   );
-                  if anchored && !sync_text.trim().is_empty() {
+                  if anchored && !sync_text.trim().is_empty() && !Self::is_stale_history_dump(&sync_text) {
                     final_text = sync_text;
                     break;
                   }
@@ -15163,7 +15183,7 @@ impl SessionManager {
                   let sync_text = Self::clean_extracted_reply_text(
                     sync_res.get("text").and_then(|v| v.as_str()).unwrap_or(""),
                   );
-                  if anchored && !sync_text.trim().is_empty() {
+                  if anchored && !sync_text.trim().is_empty() && !Self::is_stale_history_dump(&sync_text) {
                     // 稳定比较剔除计时/状态行，避免「已处理 25s」每秒变化
                     // 让恢复永远不落定；上屏仍用原文。
                     let sync_norm = sync_text
@@ -18436,5 +18456,16 @@ mod tests {
       .0,
       MemberReportVerdict::Pass
     );
+  }
+
+  #[test]
+  fn stale_history_dump_rejected() {
+    let dump = "12月21日 9:18\n主人，早上好，这是旧消息。\n12月22日 1:47\n又一条旧消息。";
+    assert!(SessionManager::is_stale_history_dump(dump));
+    assert!(SessionManager::sanitize_history_assistant_text(dump).is_none());
+    let fresh = "主人，小兰这边没忙别的，就在这儿陪着主人。@主人";
+    assert!(!SessionManager::is_stale_history_dump(fresh));
+    let dated_answer = "12月24日调价窗口预计下调，幅度约0.26元/升。";
+    assert!(!SessionManager::is_stale_history_dump(dated_answer));
   }
 }

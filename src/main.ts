@@ -1573,23 +1573,8 @@ async function setModal(next: ModalMode): Promise<void> {
     }
   }
   render();
-  if (next.kind === "add" || next.kind === "rename") {
-    const input = document.querySelector<HTMLInputElement>("#modal-alias-input");
-    if (input) {
-      input.focus();
-      input.select();
-    }
-  } else if (next.kind === "group") {
-    const input = document.querySelector<HTMLInputElement>("#modal-group-name-input");
-    if (input) {
-      input.focus();
-      input.select();
-    }
-  } else if (next.kind === "group-knowledge") {
-    document.querySelector<HTMLTextAreaElement>("#modal-group-context-input")?.focus();
-  } else if (next.kind === "settings") {
-    document.querySelector<HTMLInputElement>("#modal-shortcut-input")?.focus();
-  } else if (next.kind === "remove" || next.kind === "delete-group") {
+  // 打开弹窗不自动聚焦输入框：没点输入框，键盘就不弹，用户点了再打字。
+  if (next.kind === "remove" || next.kind === "delete-group") {
     document.querySelector<HTMLButtonElement>("#modal-confirm-btn")?.focus();
   }
 }
@@ -1708,6 +1693,16 @@ function groupMessages(groupId: string): GroupChatMessage[] {
 
 // 抓正文兜底：状态行冒充正文（星辰/WorkBuddy/豆包/小豆常见）判漏抓，限次重试。
 const STATUS_ONLY_REPLY_RE = /^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?|.*已处理\s*\d+\s*s|共消耗.*积分.*|思考中|正在思考|生成中|正在生成|处理中|执行中|Working|Thinking|已连接|已阅读)[。.!！\s]*$/i;
+// 旧历史整段识别：以日期时间行开头且含至少两条日期行，是抓错的历史，
+// 不得嵌进下一位成员的转发内容（鸿蒙串号时蓝色气泡带全历史）。
+function isStaleHistoryDump(text: string): boolean {
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length < 3) return false;
+  const isHeader = (l: string) =>
+    l.length <= 20 && l.includes(":") &&
+    ((l.includes("月") && l.includes("日")) || /^\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(l));
+  return isHeader(lines[0]) && lines.filter(isHeader).length >= 2;
+}
 function isStatusOnlyReply(msg: GroupChatMessage): boolean {
   const t = msg.content.trim();
   return msg.status === "done" && (!t || (t.length <= 80 && STATUS_ONLY_REPLY_RE.test(t)));
@@ -1916,7 +1911,10 @@ async function dispatchGroupSequentialInner(opts: {
     let content = opts.content;
     if (steps.length >= 2 && prev) {
       const neutralize = (s: string) => s.replace(/@/g, "＠");
-      content = `@${step.label} 【顺序接力 ${i + 1}/${steps.length}】上一位 @${prev.name} 已回复，你必须基于他的内容继续，不要抢答、不要重复他已做完的部分，也不要 @ 其他成员（下一位等你回复后才派发）。\n【${prev.name} 的回复】${neutralize(prev.content.trim().slice(0, 1_100))}\n【原任务】${neutralize(opts.content.trim().slice(0, 1_800))}\n请直接给出你的部分，完成后末尾单独一行 @回派发任务的人。`;
+      const prevBody = isStaleHistoryDump(prev.content)
+        ? "（上一位回复抓取异常，已拦截旧历史，请直接按原任务作答）"
+        : neutralize(prev.content.trim().slice(0, 1_100));
+      content = `@${step.label} 【顺序接力 ${i + 1}/${steps.length}】上一位 @${prev.name} 已回复，你必须基于他的内容继续，不要抢答、不要重复他已做完的部分，也不要 @ 其他成员（下一位等你回复后才派发）。\n【${prev.name} 的回复】${prevBody}\n【原任务】${neutralize(opts.content.trim().slice(0, 1_800))}\n请直接给出你的部分，完成后末尾单独一行 @回派发任务的人。`;
     } else if (steps.length >= 2 && content.length <= 3_800) {
       content = `${content}\n【顺序锁】你是本轮第 ${i + 1}/${steps.length} 位，只回复你自己的部分，不要 @ 或指挥其他成员；下一位会在你回复后才收到任务。`;
     }
@@ -4596,6 +4594,25 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
   `;
 }
 
+// 键盘只在用户自己点输入框时弹：浏览消息时全量重建不得把焦点抢回输入框，
+// 否则用户收起键盘后，下一次状态刷新又会把键盘顶出来。
+let lastInputTapAt = 0;
+document.addEventListener("pointerdown", (ev) => {
+  const t = ev.target as HTMLElement | null;
+  if (t && (t.tagName === "TEXTAREA" || t.tagName === "INPUT")) lastInputTapAt = Date.now();
+}, true);
+function softKeyboardOpen(): boolean {
+  const vv = window.visualViewport;
+  if (!vv) return false;
+  return window.innerHeight - vv.height > 120;
+}
+function mayRestoreInputFocus(): boolean {
+  // 桌面端没有软键盘，照常恢复焦点；手机端只有键盘正开着、
+  // 或用户刚点过输入框（键盘还在弹起途中）才恢复，其余一律不抢焦点。
+  if (!window.matchMedia("(pointer: coarse)").matches) return true;
+  return softKeyboardOpen() || Date.now() - lastInputTapAt < 1500;
+}
+
 function render(): void {
   const root = document.querySelector<HTMLElement>("#app");
   if (!root || !snapshot) return;
@@ -4761,7 +4778,7 @@ function render(): void {
   scheduleGroupAlertAutoDismiss();
   restoreGroupScrollPosition();
   renderedGroupId = document.querySelector(".group-messages") ? snapshot.activeGroupId : null;
-  if (accountInputSelection) {
+  if (accountInputSelection && mayRestoreInputFocus()) {
     const input = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(
       `#${accountInputSelection.id}`
     );
@@ -5330,8 +5347,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         else groupDrafts[gid] = base;
         if (navigator.vibrate) navigator.vibrate(30);
         rerenderPreservingScroll();
-        const next = document.querySelector<HTMLTextAreaElement>("#group-chat-input");
-        if (next) { next.focus(); const pos = next.value.length; next.setSelectionRange(pos, pos); }
+        // 长按 @ 只把名字填进输入框，不抢焦点弹键盘，用户点输入框再打字。
       }, 500);
     });
     el.addEventListener("click", (e) => { if (fired) { e.preventDefault(); e.stopPropagation(); fired = false; } }, true);
@@ -5363,7 +5379,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     if (!raw) {
       groupComposerAlert = "先输入内容";
       render(); restoreScrollPosition();
-      document.querySelector<HTMLTextAreaElement>("#group-chat-input")?.focus();
       return;
     }
     groupComposerAlert = ""; groupAlertDismissedKey = "";
@@ -5404,7 +5419,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       render();
       restoreScrollPosition();
       const el = document.querySelector<HTMLTextAreaElement>("#group-chat-input");
-      if (el) { el.focus(); el.setSelectionRange(1, 1); el.dispatchEvent(new Event("input", { bubbles: true })); }
+      if (el) { el.dispatchEvent(new Event("input", { bubbles: true })); }
       return;
     }
     // 正文 @ 必须进派发名单：以前只传点选名单，正文@时 targetMembers=null，
@@ -7353,11 +7368,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
               saved = false;
               currentModal.saving = false;
               render();
-              document
-                .querySelector<HTMLInputElement>(
-                  !customName ? "#modal-custom-name-input" : "#modal-custom-url-input"
-                )
-                ?.focus();
               document
                 .querySelector("#modal-error-box")
                 ?.scrollIntoView({ block: "center", behavior: "smooth" });

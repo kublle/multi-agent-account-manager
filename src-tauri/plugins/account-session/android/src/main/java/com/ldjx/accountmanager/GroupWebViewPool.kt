@@ -87,6 +87,11 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
     // 鸿蒙兼容模式：共享 Cookie jar 下群聊串行执行，切换账号时换保险库，
     // 保证同平台多账号不串号（代价是不能真并行）。
     private val compatLock = Semaphore(1)
+    // 整轮锁：一位成员从发送到回复落定（done/error）期间，保险库不许
+    // 切给另一位成员。旧逻辑只锁单次 eval，发送与轮询之间另一位切走
+    // Cookie 并销毁旧页，轮询只能抓回旧历史（鸿蒙串号主因）。
+    @Volatile private var compatTurnKey: String? = null
+    @Volatile private var compatTurnUntilMs: Long = 0L
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newCachedThreadPool()
 
@@ -299,6 +304,19 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
           var compatHeld = false
           try {
             if (compat) {
+                // 整轮等待：别人在途整轮未落定时排队，不切保险库。
+                val myKey = key(providerId, uuid)
+                val waitDeadline = SystemClock.elapsedRealtime() + maxOf(timeoutMs, 190_000L)
+                while (true) {
+                    val owner = compatTurnKey
+                    if (owner == null || owner == myKey ||
+                        SystemClock.elapsedRealtime() > compatTurnUntilMs) break
+                    if (SystemClock.elapsedRealtime() > waitDeadline) {
+                        callback(null, null, "兼容模式下上一位成员回复未落定，请稍后重试")
+                        return@execute
+                    }
+                    Thread.sleep(300)
+                }
                 compatHeld = compatLock.tryAcquire(timeoutMs, TimeUnit.MILLISECONDS)
                 if (!compatHeld) {
                     callback(null, null, "兼容模式下群聊串行处理中，请稍后重试")
@@ -351,6 +369,10 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
             // 落定（done/error/needs_auth）或发送失败时解除。
             val isPollScript = script.contains("/*__maamGroupPoll__*/")
             val isSendScript = script.contains("__maamGroupJobs") && !isPollScript
+            if (compat && isSendScript) {
+                compatTurnKey = k
+                compatTurnUntilMs = SystemClock.elapsedRealtime() + 200_000L
+            }
             // 渲染进程回收后新建的页 inFlight 为空，poll 本身就是在途轮次，
             // 必须重新建立整轮保护，后续恢复 sync 才能续期不被池淘汰。
             if (isSendScript || isPollScript || entry.inFlight()) {
@@ -406,6 +428,10 @@ object GroupWebViewPool : android.content.ComponentCallbacks2 {
                     // 上下文丢失后 Rust 还在恢复轮询抓回复，保护不能解除。
                     if (terminal && !result.contains("任务上下文已丢失")) {
                         entry.inFlightUntilMs = 0L
+                        if (compat && compatTurnKey == k) {
+                            compatTurnKey = null
+                            compatTurnUntilMs = 0L
+                        }
                     }
                 }
                 // poll 高频执行：不刷 cookie、不查 currentUrl（主线程 latch），
