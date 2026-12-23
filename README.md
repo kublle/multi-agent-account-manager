@@ -2,7 +2,7 @@
 
 ## 版权声明
 
-智群（ZhiQun）由 Devil（GitHub: kublle）维护，智群的改动与新增功能版权归 Devil 所有。本项目上游为「叠号」多智能体账号管理器，上游部分遵循 Apache License 2.0，保留原作者版权与许可声明。再分发须保留随附的 `NOTICE` 与 `LICENSE` 文件。详见 [NOTICE](NOTICE)。
+智群（ZhiQun）由 Devil（GitHub: kublle）维护，智群的改动与新增功能版权归 Devil 所有。**智群新增/改动部分禁止商业使用，未经 Devil 书面许可不得商用、不得收费分发。**本项目上游为「叠号」多智能体账号管理器，上游部分遵循 Apache License 2.0，保留原作者版权与许可声明。再分发须保留随附的 `NOTICE` 与 `LICENSE` 文件。详见 [NOTICE](NOTICE)。
 
 ---
 
